@@ -2287,6 +2287,7 @@ struct client {
 	struct timeval		 creation_time;
 	struct timeval		 activity_time;
 	struct timeval	 	 last_activity_time;
+	uint64_t		 input_ms;
 
 	struct environ		*environ;
 	struct format_job_tree	*jobs;

@@ -969,6 +969,21 @@ complete_key:
 	/* Apply terminal replies and mouse state. */
 	tty_keys_apply(tty, buf, &kp);
 
+	/* Record input from the terminal before dispatch can consume it. */
+	if (!(c->flags & (CLIENT_CONTROL|CLIENT_UNATTACHEDFLAGS)) &&
+	    kp.key != KEYC_UNKNOWN &&
+	    kp.key != KEYC_FOCUS_IN &&
+	    kp.key != KEYC_FOCUS_OUT &&
+	    kp.key != KEYC_REPORT_DARK_THEME &&
+	    kp.key != KEYC_REPORT_LIGHT_THEME &&
+	    !KEYC_IS_PASTE(kp.key) &&
+	    (kp.key != KEYC_MOUSE ||
+	    (!MOUSE_DRAG(kp.m.b) && !MOUSE_RELEASE(kp.m.b)))) {
+		if (gettimeofday(&tv, NULL) != 0)
+			fatal("gettimeofday failed");
+		c->input_ms = (tv.tv_sec * 1000ULL) + (tv.tv_usec / 1000ULL);
+	}
+
 	/* Check for bracketed paste. */
 	if ((kp.key & KEYC_MASK_KEY) == KEYC_PASTE_START)
 		tty->flags |= TTY_BRACKETPASTE;

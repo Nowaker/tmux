@@ -1620,6 +1620,16 @@ format_cb_client_height(struct format_tree *ft)
 	return (NULL);
 }
 
+/* Callback for client_input_ms. */
+static void *
+format_cb_client_input_ms(struct format_tree *ft)
+{
+	if (ft->c != NULL)
+		return (format_printf("%llu",
+		    (unsigned long long)ft->c->input_ms));
+	return (xstrdup("0"));
+}
+
 /* Callback for client_key_table. */
 static void *
 format_cb_client_key_table(struct format_tree *ft)
@@ -3651,6 +3661,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "client_height", FORMAT_TABLE_STRING,
 	  format_cb_client_height
+	},
+	{ "client_input_ms", FORMAT_TABLE_STRING,
+	  format_cb_client_input_ms
 	},
 	{ "client_key_table", FORMAT_TABLE_STRING,
 	  format_cb_client_key_table
