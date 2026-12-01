@@ -7,6 +7,7 @@ python3 - "$TEST_TMUX" <<'PY'
 import fcntl
 import os
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -55,6 +56,7 @@ def attach() -> tuple[int, str]:
         set_size(0, 24, 80)
         os.execv(tmux, server + ["attach-session", "-t", "input"])
     terminals[pid] = fd
+    os.set_inheritable(fd, False)
     output[fd] = bytearray()
     wait_for("client did not start its terminal", lambda: query in output[fd])
     names = [name for client_pid, name in
@@ -81,6 +83,16 @@ def genuine(fd: int, name: str, wire: bytes, mark: str, previous: int) -> int:
     actual = int(client(name, "#{client_input_ms}"))
     assert before <= actual <= now_ms(), (mark, before, actual)
     return actual
+
+
+def reap_clients(pids: set[int]) -> set[int]:
+    deadline = time.monotonic() + 2
+    while pids:
+        pids = {pid for pid in pids if os.waitpid(pid, os.WNOHANG)[0] == 0}
+        if not pids or time.monotonic() >= deadline:
+            break
+        time.sleep(.01)
+    return pids
 
 
 try:
@@ -150,8 +162,18 @@ try:
         "display-message -p 'control #{client_control_mode} #{client_input_ms}'\n"))
     assert "control 1 0" in control.splitlines(), control
 finally:
-    run("kill-server", check=False)
-    for pid, fd in terminals.items():
+    # A client can block writing its exit message to an undrained PTY.
+    for fd in terminals.values():
         os.close(fd)
-        os.waitpid(pid, 0)
+    try:
+        run("kill-server", check=False)
+    finally:
+        pending = reap_clients(set(terminals))
+        for pid in pending:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        pending = reap_clients(pending)
+        assert not pending, ("could not reap PTY clients", pending)
 PY
