@@ -198,8 +198,11 @@ cmd_set_hook_monitor_exec(struct cmdq_item *item, struct args *args, int window)
 				xasprintf(&newvalue, "%s%s", old, value);
 				value = newvalue;
 			}
-			options_set_string(oo, name, 0, "%s", value);
-			options_push_changes(name);
+			if (o == NULL || strcmp(options_get_string(oo, name),
+			    value) != 0) {
+				options_set_string(oo, name, 0, "%s", value);
+				options_push_changes(name);
+			}
 		}
 	}
 
@@ -235,11 +238,13 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 	struct window_pane		*loop;
 	struct options			*oo;
 	struct options_entry		*parent, *o, *po;
+	struct evbuffer			*before = NULL, *after;
 	char				*name, *argument, *cause;
 	char				*expanded = NULL, *array_key = NULL;
 	const char			*value;
 	int				 window, already, error, ambiguous;
-	int				 scope;
+	int				 scope, had_local, changed = 0;
+	size_t				 length;
 
 	window = (cmd_get_entry(self) == &cmd_set_window_option_entry);
 	if (cmd_get_entry(self) == &cmd_set_hook_entry && args_has(args, 'E'))
@@ -292,6 +297,7 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 		goto fail;
 	}
 	o = options_get_only(oo, name);
+	had_local = (o != NULL);
 	parent = options_get(oo, name);
 
 	/* Check that array options and keys match up. */
@@ -320,11 +326,21 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 		}
 	}
 
+	if (*name == '@' && o != NULL && value != NULL &&
+	    cmd_get_entry(self) != &cmd_set_hook_entry &&
+	    !args_has(args, 'u') && !args_has(args, 'U') &&
+	    ((!append && strcmp(options_get_string(oo, name), value) == 0) ||
+	    (append && *value == '\0')))
+		goto out;
+	if (o != NULL && *name != '@')
+		before = options_value_snapshot(o, array_key);
+
 	/* Change the option. */
 	if (args_has(args, 'U') && scope == OPTIONS_TABLE_WINDOW) {
 		TAILQ_FOREACH(loop, &target->w->panes, entry) {
 			po = options_get_only(loop->options, name);
-			if (po == NULL)
+			if (po == NULL || (array_key != NULL &&
+			    options_array_get(po, array_key) == NULL))
 				continue;
 			if (options_remove_or_default(po, array_key,
 			    &cause) != 0) {
@@ -332,12 +348,12 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 				free(cause);
 				goto fail;
 			}
+			changed = 1;
 		}
 	}
 	if (args_has(args, 'u') || args_has(args, 'U')) {
-		if (o == NULL)
-			goto out;
-		if (options_remove_or_default(o, array_key, &cause) != 0) {
+		if (o != NULL &&
+		    options_remove_or_default(o, array_key, &cause) != 0) {
 			cmdq_error(item, "%s", cause);
 			free(cause);
 			goto fail;
@@ -382,9 +398,20 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 		}
 	}
 
-	options_push_changes(name);
+	if (before != NULL && !changed) {
+		after = options_value_snapshot(options_get_only(oo, name), array_key);
+		length = EVBUFFER_LENGTH(before);
+		changed = length != EVBUFFER_LENGTH(after) || (length != 0 &&
+		    memcmp(EVBUFFER_DATA(before), EVBUFFER_DATA(after), length) != 0);
+		evbuffer_free(after);
+	} else if (!changed)
+		changed = had_local || options_get_only(oo, name) != NULL;
+	if (changed)
+		options_push_changes(name);
 
 out:
+	if (before != NULL)
+		evbuffer_free(before);
 	free(argument);
 	free(expanded);
 	free(name);
@@ -392,6 +419,8 @@ out:
 	return (CMD_RETURN_NORMAL);
 
 fail:
+	if (before != NULL)
+		evbuffer_free(before);
 	free(argument);
 	free(expanded);
 	free(name);

@@ -755,6 +755,48 @@ options_to_string(struct options_entry *o, const char *key, int numeric)
 	return (options_value_to_string(o, &o->value, numeric));
 }
 
+static void
+options_snapshot_add(struct evbuffer *out, struct options_entry *o,
+    union options_value *value)
+{
+	char	*s;
+
+	if (OPTIONS_IS_NUMBER(o)) {
+		evbuffer_add(out, &value->number, sizeof value->number);
+		return;
+	}
+	s = options_value_to_string(o, value, 1);
+	evbuffer_add(out, s, strlen(s) + 1);
+	free(s);
+}
+
+/* Serialize a local value, preserving array keys and absent versus empty. */
+struct evbuffer *
+options_value_snapshot(struct options_entry *o, const char *key)
+{
+	struct options_array_item	 *a;
+	struct evbuffer			 *out;
+	union options_value		 *value;
+
+	out = evbuffer_new();
+	if (out == NULL)
+		fatalx("out of memory");
+	if (o == NULL)
+		return (out);
+	evbuffer_add(out, "", 1);
+	if (!OPTIONS_IS_ARRAY(o) || key != NULL) {
+		value = key == NULL ? &o->value : options_array_get(o, key);
+		if (value != NULL)
+			options_snapshot_add(out, o, value);
+		return (out);
+	}
+	RB_FOREACH(a, options_array, &o->value.array) {
+		evbuffer_add(out, a->key, strlen(a->key) + 1);
+		options_snapshot_add(out, o, &a->value);
+	}
+	return (out);
+}
+
 char *
 options_parse(const char *name, char **key)
 {

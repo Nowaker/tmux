@@ -2898,6 +2898,7 @@ union options_value *options_array_item_value(struct options_array_item *);
 int		 options_is_array(struct options_entry *);
 int		 options_is_string(struct options_entry *);
 char		*options_to_string(struct options_entry *, const char *, int);
+struct evbuffer *options_value_snapshot(struct options_entry *, const char *);
 char		*options_parse(const char *, char **);
 struct options_entry *options_parse_get(struct options *, const char *,
 		     char **, int);
