@@ -8,12 +8,12 @@ TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
 $TMUX kill-server 2>/dev/null
 
 TMP=$(mktemp)
-trap "rm -f $TMP" 0 1 15
+trap 'rm -f "$TMP"; $TMUX kill-server 2>/dev/null' 0 1 15
 
 $TMUX -f/dev/null new -d -x200 -y200 || exit 1
 $TMUX -f/dev/null splitw || exit 1
 sleep 1
-cat <<EOF|$TMUX -C a >$TMP
+cat <<EOF|$TMUX -C attach-session >$TMP
 refresh-client -C 200x200
 selectp -t%0
 splitw
@@ -40,6 +40,4 @@ cat <<EOF|cmp $TMP - || exit 1
 %2 dcbd,200x200,0,0[200x100,0,0,2,200x99,0,101,4]
 %4 dcbd,200x200,0,0[200x100,0,0,2,200x99,0,101,4]
 EOF
-$TMUX kill-server 2>/dev/null
-
 exit 0

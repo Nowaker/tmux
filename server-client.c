@@ -2553,6 +2553,11 @@ server_client_check_redraw(struct client *c)
 		log_debug("%s: redraw deferred for resize sync", c->name);
 		return;
 	}
+	/* A mode can move its cursor without a pane write or a resize. */
+	if (tty->oflag && w->active != NULL &&
+	    !TAILQ_EMPTY(&w->active->modes) &&
+	    ((w->active->flags & PANE_REDRAW) || (c->flags & CLIENT_REDRAWWINDOW)))
+		tty_update_client_offset(c);
 
 	/* Ignore output queued within the current synchronized frame. */
 	n = EVBUFFER_LENGTH(tty->out);

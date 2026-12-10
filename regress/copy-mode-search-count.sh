@@ -143,6 +143,12 @@ done
 $TMUX new-window -n scroll \
 	'i=0; while [ $i -lt 80 ]; do echo "line $i"; i=$((i + 1)); done; cat' ||
 	exit 1
+i=0
+while [ "$($TMUX display-message -p '#{history_size}')" -eq 0 ]; do
+	[ "$i" -lt 50 ] || { echo "scroll fixture produced no history" >&2; exit 1; }
+	sleep 0.1
+	i=$((i + 1))
+done
 $TMUX copy-mode -u || exit 1
 [ "$($TMUX display-message -p '#{scroll_position}')" -gt 0 ] || exit 1
 check_unsearched
