@@ -17,7 +17,7 @@ trap 'rm -f "$TMP" "$OUT"; $TMUX kill-server 2>/dev/null' 0 1 15
 
 $TMUX -f/dev/null new -d || exit 1
 sleep 1
-cat <<EOF|$TMUX -C a >$TMP
+cat <<EOF|$TMUX -C attach-session >$TMP
 ls -F':#{window_width} #{window_height}'
 refresh -C 100,50
 EOF
@@ -29,7 +29,7 @@ $TMUX kill-server 2>/dev/null
 TMUX="$TEST_TMUX -LtestA$$-2 -f/dev/null"
 $TMUX -f/dev/null new -d || exit 1
 sleep 1
-cat <<EOF|$TMUX -f/dev/null -C a >$TMP
+cat <<EOF|$TMUX -f/dev/null -C attach-session >$TMP
 ls -F':#{window_width} #{window_height}'
 refresh -C 80,24
 EOF
@@ -53,7 +53,7 @@ $TMUX -f/dev/null new -d || exit 1
 $TMUX neww || exit 1
 w0=$($TMUX display -p -t :0 '#{window_id}')
 w1=$($TMUX display -p -t :1 '#{window_id}')
-cat <<EOF|$TMUX -f/dev/null -C a >$TMP
+cat <<EOF|$TMUX -f/dev/null -C attach-session >$TMP
 refresh -C 80,24
 refresh -C ${w0}:40x10
 display -p -t ${w0} 'w0 #{window_width} #{window_height}'
