@@ -2523,7 +2523,7 @@ server_client_check_redraw(struct client *c)
 	struct tty		*tty = &c->tty;
 	struct window		*w = s->curw->window;
 	struct window_pane	*wp;
-	int			 pane_redraw, tflags, mode = tty->mode;
+	int			 needed, tflags, mode = tty->mode;
 	int			 damaged = !TAILQ_EMPTY(&w->damage);
 	struct timeval		 tv = { .tv_usec = 1000 };
 	static struct event	 ev;
@@ -2540,9 +2540,12 @@ server_client_check_redraw(struct client *c)
 	}
 
 	/* Work out if a redraw is actually needed. */
-	pane_redraw = server_client_any_pane_redraw(c);
-	if (!(c->flags & (CLIENT_ALLREDRAWFLAGS|CLIENT_REDRAWSCROLLBARS)) &&
-	    !pane_redraw) {
+	needed = 0;
+	if (c->flags & (CLIENT_ALLREDRAWFLAGS|CLIENT_REDRAWSCROLLBARS))
+		needed = 1;
+	else if (server_client_any_pane_redraw(c))
+		needed = 1;
+	if (!needed) {
 		c->flags &= ~CLIENT_STATUSFORCE;
 		return;
 	}
@@ -2551,7 +2554,9 @@ server_client_check_redraw(struct client *c)
 		return;
 	}
 	/* A mode can move its cursor without a pane write or a resize. */
-	if (tty->oflag && ((c->flags & CLIENT_REDRAWWINDOW) || pane_redraw))
+	if (tty->oflag && w->active != NULL &&
+	    !TAILQ_EMPTY(&w->active->modes) &&
+	    ((w->active->flags & PANE_REDRAW) || (c->flags & CLIENT_REDRAWWINDOW)))
 		tty_update_client_offset(c);
 
 	/* Ignore output queued within the current synchronized frame. */
