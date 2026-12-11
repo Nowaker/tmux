@@ -33,7 +33,7 @@ $(TESTS): prepare
 	log="$(LOGDIR)/$${base%.sh}.log"; \
 	start=$$(date +%s); \
 	if env -i LC_CTYPE=C.UTF-8 MallocNanoZone=0 \
-	    sh -x "$@" >"$$log" 2>&1; then \
+	    python3 ./run-regress.py -x "$@" >"$$log" 2>&1; then \
 		end=$$(date +%s); \
 		rm -f "$$log"; \
 		printf '%-40s PASS (%ss)\n' "$@" "$$((end - start))"; \

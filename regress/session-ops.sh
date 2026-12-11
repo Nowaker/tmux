@@ -20,6 +20,8 @@
 #
 # session-group-resize.sh covers sizing of grouped sessions.
 
+[ -n "$TMUX_REGRESS_ROOT" ] || exec python3 "$(dirname "$0")/run-regress.py" "$0"
+
 PATH=/bin:/usr/bin
 TERM=screen
 LANG=C.UTF-8
