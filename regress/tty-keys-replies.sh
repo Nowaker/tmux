@@ -4,6 +4,8 @@
 # byte and replies preceded by a separate Escape. Use a PTY directly so that
 # an outer tmux cannot answer startup queries before the test does.
 
+[ -n "$TMUX_REGRESS_ROOT" ] || exec python3 "$(dirname "$0")/run-regress.py" "$0"
+
 PATH=/bin:/usr/bin
 TERM=screen
 
