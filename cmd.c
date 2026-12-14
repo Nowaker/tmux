@@ -840,7 +840,8 @@ cmd_mouse_pane(struct mouse_event *m, struct session **sp,
 		if (!window_has_pane(wl->window, wp))
 			return (NULL);
 	}
-	if (wl->window->modal != NULL && wp != wl->window->modal)
+	if (wl->window->modal != NULL && wp != wl->window->modal &&
+	    (wp == NULL || wp->popup_owner == NULL))
 		return (NULL);
 
 	if (wlp != NULL)

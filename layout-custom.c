@@ -328,6 +328,8 @@ layout_cell_zindex(struct layout_cell *lc)
 	TAILQ_FOREACH(wq, &w->z_index, zentry) {
 		if (wq == wp)
 			break;
+		if (wq->popup_owner != NULL)
+			continue;
 		if (saved)
 			other = wq->saved_layout_cell;
 		else
@@ -693,7 +695,7 @@ layout_parse(struct window *w, const char *input, char **cause)
 	/* Preserve floating panes for version 1. */
 	if (pctx.version == 1) {
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (!window_pane_is_floating(wp))
+			if (wp->popup_owner != NULL || !window_pane_is_floating(wp))
 				continue;
 			lcchild = wp->layout_cell;
 			TAILQ_REMOVE(&lcchild->parent->cells, lcchild, entry);
@@ -742,6 +744,8 @@ layout_assign_from_ctx(struct window *w, struct layout_parse_ctx *pctx)
 
 	wp = TAILQ_FIRST(&w->panes);
 	for (i = 0; i < pctx->size; i++) {
+		while (wp->popup_owner != NULL)
+			wp = TAILQ_NEXT(wp, entry);
 		lc = pctx->cctxs[i].lc;
 		layout_make_leaf(lc, wp);
 		wp = TAILQ_NEXT(wp, entry);
@@ -796,7 +800,7 @@ layout_assign_fallback(struct window *w, struct layout_cell *lcroot)
 
 	wp = TAILQ_FIRST(&w->panes);
 	while (wp != NULL) {
-		if (window_pane_is_floating(wp)) {
+		if (wp->popup_owner == NULL && window_pane_is_floating(wp)) {
 			lc = wp->layout_cell;
 			lc->parent = lcroot;
 			TAILQ_INSERT_TAIL(&lcroot->cells, lc, entry);
@@ -1161,7 +1165,7 @@ layout_parse_apply_ctx(struct window *w, struct layout_parse_ctx *pctx)
 	wp = TAILQ_FIRST(&w->z_index);
 	while (wp != NULL) {
 		wpnext = TAILQ_NEXT(wp, zentry);
-		if (window_pane_is_floating(wp))
+		if (wp->popup_owner == NULL && window_pane_is_floating(wp))
 			TAILQ_REMOVE(&w->z_index, wp, zentry);
 		wp = wpnext;
 	}

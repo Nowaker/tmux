@@ -99,6 +99,11 @@ cmd_split_window_exec(struct cmd *self, struct cmdq_item *item)
 	enum pane_lines		 lines;
 	u_int			 count = args_count(args);
 
+	if (wp->popup_owner != NULL) {
+		cmdq_error(item, "pane is modal");
+		return (CMD_RETURN_ERROR);
+	}
+
 	if (window_active_pane_is_over_zoom(w))
 		restore_zoom = 1;
 

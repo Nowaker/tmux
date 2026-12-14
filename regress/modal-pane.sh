@@ -400,35 +400,77 @@ $TMUX2 send-keys -t "$OUTER" a
 sleep 1
 must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
 
-$TMUX bind P display-popup -E -t "$p0" -w 20 -h 5 -T popup-title 'cat'
+owner=$($TMUX2 display-message -p -t "$OUTER" '#{pane_tty}') || exit 1
+must_equal "$(check_ok list-clients -F '#{client_tty} #{window_id}')" \
+	"$owner $(fmt "$p0" '#{window_id}')"
+shared_panes=$(check_ok list-panes -t modal:0 -F '#{pane_id}') || exit 1
+
+# list-panes includes the private popup even though the shared modal slot does not.
+find_popup()
+{
+	ids=$(check_ok list-panes -t modal:0 -F '#{pane_id}') || return 1
+	printf '%s\n' "$ids" | awk -v shared="$shared_panes" '
+	    BEGIN { n = split(shared, ids, "\n"); for (i = 1; i <= n; i++) known[ids[i]] = 1 }
+	    !($0 in known)'
+}
+
+check_popup()
+{
+	ids=$(find_popup) || fail "could not list popup panes"
+	must_equal "$ids" "$1"
+	must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+}
+
+require_popup()
+{
+	popup=$(find_popup) || fail "could not list popup panes"
+	[ -n "$popup" ] || fail "$1"
+	must_equal "$(fmt "$popup" '#{pane_id}')" "$popup"
+	must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+}
+
+popup_command="$TMUX set-option -g @popup-ran yes"
+check_popup_success()
+{
+	check_ok set-option -g @popup-ran no
+	check_ok display-popup "$@" -c "$owner" -t "$p0" "$popup_command"
+	must_equal "$(check_ok show-option -gv @popup-ran)" yes
+	check_popup ''
+}
+
+$TMUX bind P display-popup -E -c "$owner" -t "$p0" -w 20 -h 5 \
+	-T popup-title 'cat'
 $TMUX2 send-keys -t "$OUTER" C-b P
 sleep 1
-modal=$(fmt modal:0 '#{window_modal_pane}')
-[ -n "$modal" ] || fail "display-popup did not create a modal pane"
-must_equal "$(fmt "$modal" '#{pane_title}')" popup-title
-must_equal "$($TMUX show-options -pv -t "$modal" pane-border-status)" top
-must_equal "$($TMUX show-options -pv -t "$modal" pane-border-format)" \
+require_popup "display-popup did not create the owner's popup"
+case "$($TMUX2 capture-pane -pt "$OUTER")" in
+*popup-title*) ;;
+*) fail "attached owner did not render popup title" ;;
+esac
+must_equal "$(fmt "$popup" '#{pane_title}')" popup-title
+must_equal "$($TMUX show-options -pv -t "$popup" pane-border-status)" top
+must_equal "$($TMUX show-options -pv -t "$popup" pane-border-format)" \
 	'#{pane_title}'
 $TMUX2 send-keys -t "$OUTER" C-b x z Enter
 sleep 1
 must_equal "$($TMUX show -gv @modal-prefix)" no
 must_equal "$($TMUX show -gv @modal-root)" no
-case "$($TMUX capture-pane -pt "$modal")" in
+case "$($TMUX capture-pane -pt "$popup")" in
 *xz*) ;;
 *) fail "keys did not reach display-popup pane" ;;
 esac
 $TMUX2 send-keys -t "$OUTER" Escape
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" "$modal"
+check_popup "$popup"
 $TMUX2 send-keys -t "$OUTER" C-c
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup ''
 
 # Creating a popup pane must not fire the split-window hook.
 check_ok set-hook -t modal after-split-window \
 	"set-option -g @popup-after-split yes"
 check_ok set-option -g @popup-after-split no
-check_ok display-popup -E -t "$p0" true
+check_popup_success -E
 must_equal "$($TMUX show-option -gv @popup-after-split)" no
 check_ok set-hook -u -t modal after-split-window
 
@@ -437,69 +479,69 @@ check_ok new-window -d -t modal: -n popup-small 'cat'
 check_ok set-option -w -t modal:popup-small window-size manual
 check_ok resize-window -t modal:popup-small -x 1 -y 1
 small=$(fmt modal:popup-small '#{pane_id}')
-check_ok bind Z display-popup -B -t "$small" 'cat'
-$TMUX2 send-keys -t "$OUTER" C-b Z
-sleep 1
+check_ok select-window -t modal:popup-small
+must_equal "$(check_ok list-clients -F '#{client_tty} #{window_id}')" \
+	"$owner $(fmt "$small" '#{window_id}')"
+must_equal "$(fmt "$small" '#{window_width}x#{window_height}')" 1x1
+check_ok set-option -g @popup-ran no
+check_ok display-popup -B -E -c "$owner" -t "$small" "$popup_command"
+must_equal "$(check_ok show-option -gv @popup-ran)" no
+must_equal "$(check_ok list-panes -t modal:popup-small -F '#{pane_id}')" "$small"
 must_equal "$(fmt modal:popup-small '#{window_panes}')" 1
 must_equal "$(fmt modal:popup-small '#{window_modal_pane}')" ''
+check_ok select-window -t modal:0
 
 $TMUX bind D display-popup -t "$p0" -w 20 -h 5 'printf done'
 $TMUX2 send-keys -t "$OUTER" C-b D
 sleep 2
-modal=$(fmt modal:0 '#{window_modal_pane}')
-[ -n "$modal" ] || fail "retained display-popup was not created"
-must_equal "$(fmt "$modal" '#{pane_dead}')" 1
-case "$($TMUX capture-pane -pt "$modal")" in
+require_popup "retained display-popup was not created"
+must_equal "$(fmt "$popup" '#{pane_dead}')" 1
+case "$($TMUX capture-pane -pt "$popup")" in
 *'Pane is dead'*) fail "display-popup showed remain-on-exit message" ;;
 esac
 $TMUX2 send-keys -t "$OUTER" a
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" "$modal"
+check_popup "$popup"
 $TMUX2 send-keys -t "$OUTER" Escape
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup ''
 
 $TMUX bind K display-popup -k -t "$p0" -w 20 -h 5 'printf done'
 $TMUX2 send-keys -t "$OUTER" C-b K
 sleep 2
-modal=$(fmt modal:0 '#{window_modal_pane}')
-[ -n "$modal" ] || fail "display-popup -k was not created"
-must_equal "$(fmt "$modal" '#{pane_dead}')" 1
+require_popup "display-popup -k was not created"
+must_equal "$(fmt "$popup" '#{pane_dead}')" 1
 $TMUX2 send-keys -t "$OUTER" a
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup ''
 
 $TMUX bind F display-popup -EE -t "$p0" -w 20 -h 5 'exit 1'
 $TMUX2 send-keys -t "$OUTER" C-b F
 sleep 2
-modal=$(fmt modal:0 '#{window_modal_pane}')
-[ -n "$modal" ] || fail "failed display-popup -EE did not remain"
-must_equal "$(fmt "$modal" '#{pane_dead}')" 1
+require_popup "failed display-popup -EE did not remain"
+must_equal "$(fmt "$popup" '#{pane_dead}')" 1
 $TMUX2 send-keys -t "$OUTER" a
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" "$modal"
+check_popup "$popup"
 $TMUX2 send-keys -t "$OUTER" Escape
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" "$modal"
-check_ok kill-pane -t "$modal"
+check_popup "$popup"
+check_ok kill-pane -t "$popup"
 sleep 1
 
-check_ok display-popup -EE -t "$p0" true
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup_success -EE
 
 $TMUX bind G display-popup -EE -k -t "$p0" -w 20 -h 5 'exit 1'
 $TMUX2 send-keys -t "$OUTER" C-b G
 sleep 2
-modal=$(fmt modal:0 '#{window_modal_pane}')
-[ -n "$modal" ] || fail "failed display-popup -EE -k did not remain"
-must_equal "$(fmt "$modal" '#{pane_dead}')" 1
-must_equal "$($TMUX show-options -pv -t "$modal" remain-on-exit)" failed-key
+require_popup "failed display-popup -EE -k did not remain"
+must_equal "$(fmt "$popup" '#{pane_dead}')" 1
+must_equal "$($TMUX show-options -pv -t "$popup" remain-on-exit)" failed-key
 $TMUX2 send-keys -t "$OUTER" a
 sleep 1
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup ''
 
-check_ok display-popup -EE -k -t "$p0" true
-must_equal "$(fmt modal:0 '#{window_modal_pane}')" ''
+check_popup_success -EE -k
 
 # A nonmodal floating pane may remain above zoom, and switching between it and
 # the zoomed tiled pane must not unzoom the window.

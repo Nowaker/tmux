@@ -137,6 +137,8 @@ window_visible_ranges(struct window_pane *base_wp, int px, int py, u_int width,
 	    (u_int)py - menu_y(md) < menu_height(md)) {
 		window_visible_ranges_remove(r, menu_x(md), menu_width(md));
 	}
+	if (base_wp->popup_owner != NULL)
+		return (r);
 
 	found_self = 0;
 	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry) {
@@ -157,7 +159,7 @@ window_visible_ranges(struct window_pane *base_wp, int px, int py, u_int width,
 			tb = wp->yoff > 0 ? wp->yoff - 1 : 0;
 			bb = wp->yoff + (int)wp->sy;
 		}
-		if (!found_self ||
+		if (!found_self || wp->popup_owner != NULL ||
 		    !window_pane_is_visible(wp) ||
 		    py < tb ||
 		    py > bb)

@@ -1348,6 +1348,7 @@ struct window_pane {
 
 	struct window	*window;
 	struct options	*options;
+	struct client	*popup_owner;
 
 	struct layout_cell *layout_cell;
 	struct layout_cell *saved_layout_cell;
@@ -1903,6 +1904,7 @@ struct tty {
 	u_int		 mouse_last_b;
 	int		 mouse_drag_flag;
 	int		 mouse_drag_status;
+	int		 mouse_popup_drag;
 	u_int		 mouse_drag_x;
 	u_int		 mouse_drag_y;
 	int		 mouse_scrolling_flag;
@@ -2312,6 +2314,7 @@ struct client {
 	size_t			 redraw;
 
 	struct redraw_scene	*redraw_scene;
+	struct window_pane	*popup;
 
 	struct event		 repeat_timer;
 
@@ -2575,6 +2578,7 @@ struct spawn_context {
 
 	struct window_pane	 *wp0;
 	struct layout_cell	 *lc;
+	enum pane_lines		 popup_lines;
 
 	const char		 *name;
 	char			**argv;
@@ -2598,6 +2602,7 @@ struct spawn_context {
 #define SPAWN_SPLIT 0x400
 #define SPAWN_MODAL 0x800
 #define SPAWN_FLOATOVERZOOM 0x1000
+#define SPAWN_POPUP 0x2000
 };
 
 /* Paste buffer. */
@@ -3388,6 +3393,14 @@ struct client *server_client_create(int);
 int	 server_client_open(struct client *, char **);
 void	 server_client_unref(struct client *);
 void	 server_client_set_session(struct client *, struct session *);
+struct window_pane *server_client_get_popup(struct client *);
+struct window_pane *server_client_get_modal(struct client *);
+struct window_pane *server_client_get_active(struct client *);
+void	 server_client_check_popup(struct client *);
+void	 server_client_reset_drag(struct client *);
+void	 cmd_resize_pane_mouse_resize_move_floating(struct client *,
+	     struct mouse_event *);
+void	 cmd_join_pane_mouse_move(struct client *, struct mouse_event *);
 void	 server_client_lost(struct client *);
 void	 server_client_suspend(struct client *);
 void	 server_client_detach(struct client *, enum msgtype);
@@ -3784,7 +3797,10 @@ void		 window_pane_set_event(struct window_pane *);
 void		 window_pane_utmp_add(struct window_pane *);
 void		 window_pane_utmp_remove(struct window_pane *);
 void		 window_pane_wait_finish(struct window_pane *);
-struct window_pane *window_get_active_at(struct window *, u_int, u_int);
+struct window_pane *window_get_active_at(struct window *, struct client *,
+		     u_int, u_int);
+int		 window_pane_visible_to_client(struct window_pane *,
+		     struct client *);
 struct window_pane *window_find_string(struct window *, const char *);
 int		 window_has_floating_panes(struct window *);
 int		 window_has_pane(struct window *, struct window_pane *);
@@ -3954,6 +3970,7 @@ int		 layout_add_horizontal_border(struct layout_cell *,
 		     struct layout_cell *, int);
 void		 layout_fix_offsets(struct window *);
 void		 layout_fix_panes(struct window *, struct window_pane *);
+void		 layout_fix_popup(struct window_pane *);
 void		 layout_resize_adjust(struct window *, struct layout_cell *,
 		     enum layout_type, int);
 void		 layout_resize_set_size(struct window *, struct layout_cell *,

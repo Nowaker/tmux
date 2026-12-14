@@ -1086,10 +1086,12 @@ input_parse_buffer(struct window_pane *wp, const u_char *buf, size_t len)
 		return;
 
 	wp->output_generation++;
-	window_update_activity(wp->window);
-	if (~wp->flags & PANE_ACTIVITY) {
-		wp->flags |= PANE_ACTIVITY;
-		events_fire_pane("pane-activity", wp);
+	if (wp->popup_owner == NULL) {
+		window_update_activity(wp->window);
+		if (~wp->flags & PANE_ACTIVITY) {
+			wp->flags |= PANE_ACTIVITY;
+			events_fire_pane("pane-activity", wp);
+		}
 	}
 	wp->flags |= PANE_CHANGED;
 
@@ -1356,7 +1358,11 @@ input_c0_dispatch(struct input_ctx *ictx)
 	case '\000':	/* NUL */
 		break;
 	case '\007':	/* BEL */
-		if (wp != NULL) {
+		if (wp != NULL && wp->popup_owner != NULL) {
+			if ((wp->popup_owner->tty.flags & TTY_STARTED) &&
+			    window_pane_visible_to_client(wp, wp->popup_owner))
+				tty_putcode(&wp->popup_owner->tty, TTYC_BEL);
+		} else if (wp != NULL) {
 			events_fire_pane("pane-bell", wp);
 			alerts_queue(wp->window, WINDOW_BELL);
 		}
@@ -2869,6 +2875,8 @@ input_exit_rename(struct input_ctx *ictx)
 		return;
 	if (ictx->flags & INPUT_DISCARD)
 		return;
+	if (wp->popup_owner != NULL)
+		return;
 	if (!options_get_number(ictx->wp->options, "allow-rename"))
 		return;
 	log_debug("%s: \"%s\"", __func__, ictx->input_buf);
@@ -3625,6 +3633,9 @@ input_add_request(struct input_ctx *ictx, enum input_request_type type, int idx)
 
 	TAILQ_FOREACH(loop, &clients, entry) {
 		if (loop->flags & CLIENT_UNATTACHEDFLAGS)
+			continue;
+		if (wp->popup_owner != NULL &&
+		    !window_pane_visible_to_client(wp, loop))
 			continue;
 		if (loop->session == NULL || !session_has(loop->session, w))
 			continue;

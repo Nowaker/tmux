@@ -361,7 +361,8 @@ window_tree_build_window(struct session *s, struct winlink *wl,
 	l = sort_get_panes_window(wl->window, &n, sort_crit);
 	found = 0;
 	for (i = 0; i < n; i++) {
-		if (!window_tree_filter_pane(s, wl, l[i], filter))
+		if (l[i]->popup_owner != NULL ||
+		    !window_tree_filter_pane(s, wl, l[i], filter))
 			continue;
 		found++;
 		if (data->hide_preview_this_pane && l[i] == data->wp)
@@ -672,7 +673,8 @@ window_tree_draw_window(struct window_tree_modedata *data, struct session *s,
 	struct options		*oo;
 
 	total = window_count_panes(w, 1);
-	if (data->hide_preview_this_pane && data->wp->window == w)
+	if (data->hide_preview_this_pane && data->wp->window == w &&
+	    data->wp->popup_owner == NULL)
 		total--;
 	if (total == 0)
 		return;
@@ -686,6 +688,8 @@ window_tree_draw_window(struct window_tree_modedata *data, struct session *s,
 
 	current = 0;
 	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->popup_owner != NULL)
+			continue;
 		if (data->hide_preview_this_pane && wp == data->wp)
 			continue;
 		if (wp == w->active)
@@ -752,6 +756,8 @@ window_tree_draw_window(struct window_tree_modedata *data, struct session *s,
 
 	i = loop = 0;
 	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->popup_owner != NULL)
+			continue;
 		if (data->hide_preview_this_pane && wp == data->wp)
 			continue;
 		if (loop == end)
@@ -1420,6 +1426,9 @@ window_tree_mouse(struct window_tree_modedata *data, key_code key, u_int x,
 		mode_tree_expand_current(data->data);
 		loop = 0;
 		TAILQ_FOREACH(wp, &wl->window->panes, entry) {
+			if (wp->popup_owner != NULL ||
+			    (data->hide_preview_this_pane && wp == data->wp))
+				continue;
 			if (loop == data->start + x)
 				break;
 			loop++;

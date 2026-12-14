@@ -59,12 +59,16 @@ cmd_kill_pane_exec(struct cmd *self, struct cmdq_item *item)
 		return (CMD_RETURN_ERROR);
 	}
 
-	if (args_has(args, 'a'))
-		return (cmd_kill_pane_all(item, filter));
-
 	if (wp == NULL) {
 		cmdq_error(item, "no active pane to kill");
 		return (CMD_RETURN_ERROR);
+	}
+	if (args_has(args, 'a')) {
+		if (wp->popup_owner != NULL) {
+			cmdq_error(item, "can't keep a popup with -a");
+			return (CMD_RETURN_ERROR);
+		}
+		return (cmd_kill_pane_all(item, filter));
 	}
 	server_kill_pane(wp);
 	return (CMD_RETURN_NORMAL);
@@ -81,7 +85,7 @@ cmd_kill_pane_all(struct cmdq_item *item, const char *filter)
 
 	server_unzoom_window(wl->window);
 	TAILQ_FOREACH_SAFE(loopwp, &wl->window->panes, entry, tmpwp) {
-		if (loopwp == wp)
+		if (loopwp == wp || loopwp->popup_owner != NULL)
 			continue;
 		if (!cmd_kill_pane_filter(item, s, wl, loopwp, filter))
 			continue;

@@ -221,8 +221,16 @@ void
 server_kill_pane(struct window_pane *wp)
 {
 	struct window	*w = wp->window;
+	struct client	*owner = wp->popup_owner;
 
-	if (window_count_panes(w, 1) == 1) {
+	if (owner != NULL) {
+		window_remove_pane(w, wp);
+		window_update_focus(w);
+		if (owner->session != NULL && owner->session->curw != NULL &&
+		    owner->session->curw->window == w && w->active != NULL &&
+		    (~owner->flags & (CLIENT_DEAD|CLIENT_EXIT)))
+			tty_update_client_offset(owner);
+	} else if (window_count_panes(w, 1) == 1) {
 		server_kill_window(w, 1);
 		recalculate_sizes();
 	} else {
@@ -426,15 +434,19 @@ server_destroy_pane(struct window_pane *wp, int notify)
 	}
 
 remove_pane:
-	if (notify)
+	if (notify && wp->popup_owner == NULL)
 		server_fire_pane_exit("pane-exited", wp);
+	if (wp->popup_owner != NULL) {
+		server_kill_pane(wp);
+		return;
+	}
 
 	window_push_zoom(w, 0, wp->flags & PANE_FLOATOVERZOOM);
 	server_client_remove_pane(wp);
 	layout_close_pane(wp);
 	window_remove_pane(w, wp);
 
-	if (TAILQ_EMPTY(&w->panes))
+	if (window_count_panes(w, 1) == 0)
 		server_kill_window(w, 1);
 	else {
 		window_pop_zoom(w);

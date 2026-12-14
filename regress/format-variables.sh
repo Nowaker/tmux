@@ -48,6 +48,8 @@ client_last_session
 client_mode_format
 client_name
 client_pid
+client_popup_pane
+client_popup_supported
 client_prefix
 client_readonly
 client_session
@@ -292,6 +294,8 @@ $TMUX2 kill-server 2>/dev/null
 # A session "cov" with a window "win0" holding two panes running cat, plus a
 # second window, an option and a paste buffer.
 $TMUX new-session -d -s cov -x 80 -y 24 -n win0 'cat' || exit 1
+test_var client_popup_supported "1" -t cov:win0.0
+test_var client_popup_pane "" -t cov:win0.0
 $TMUX set -g automatic-rename off
 $TMUX set -g monitor-bell on
 $TMUX set -g monitor-activity on

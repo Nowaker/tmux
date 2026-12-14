@@ -80,7 +80,8 @@ cmd_swap_pane_exec(struct cmd *self, struct cmdq_item *item)
 	src_wp = source->wp;
 	src_idx = source->wl->idx;
 
-	if (src_wp == src_w->modal || dst_wp == dst_w->modal) {
+	if (src_wp == src_w->modal || dst_wp == dst_w->modal ||
+	    src_wp->popup_owner != NULL || dst_wp->popup_owner != NULL) {
 		cmdq_error(item, "pane is modal");
 		return (CMD_RETURN_ERROR);
 	}

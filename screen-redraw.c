@@ -812,7 +812,7 @@ redraw_mark_pane(struct redraw_build_ctx *bctx, struct window_pane *wp)
 {
 	int	sb_w = 0, sb_left = 0, overlay = 0;
 
-	if (!window_pane_is_visible(wp))
+	if (!window_pane_visible_to_client(wp, bctx->c))
 		return;
 
 	if (window_pane_scrollbar_visible(wp)) {
@@ -990,9 +990,14 @@ redraw_build_cells(struct redraw_build_ctx *bctx)
 			redraw_reset_cell(bctx, x, y);
 	}
 
-	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry)
-		redraw_mark_pane(bctx, wp);
+	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry) {
+		if (wp->popup_owner == NULL)
+			redraw_mark_pane(bctx, wp);
+	}
 	redraw_mark_two_pane_colours(bctx);
+	wp = server_client_get_popup(bctx->c);
+	if (wp != NULL)
+		redraw_mark_pane(bctx, wp);
 	redraw_mark_menu(bctx);
 }
 
@@ -1735,7 +1740,7 @@ redraw_set_draw_context(struct redraw_draw_ctx *dctx,
 
 	if (server_is_marked(s, s->curw, marked_pane.wp))
 		dctx->marked = marked_pane.wp;
-	dctx->active = s->curw->window->active;
+	dctx->active = server_client_get_active(c);
 
 	lines = status_line_size(c);
 	if (options_get_number(oo, "status-position") == 0)
@@ -1772,6 +1777,7 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 	struct client		*c = scene->c;
 	struct tty		*tty = &c->tty;
 	struct screen		 screen;
+	struct redraw_span	*span;
 	int			 ox = scene->ox, oy = scene->oy;
 	int			 sx = scene->sx, sy = scene->sy;
 	int			 line, cy, px, offset, width, wy;
@@ -1805,7 +1811,16 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 		width = sx - px;
 
 	redraw_make_pane_prompt(wp, &screen);
-	tty_draw_line(tty, &screen, offset, 0, width, px, cy, NULL);
+	if (dctx->active != NULL && dctx->active->popup_owner != NULL &&
+	    wp != dctx->active) {
+		TAILQ_FOREACH(span, &scene->lines[line].spans[REDRAW_SPAN_PANE],
+		    entry) {
+			if (span->data.p.wp == wp)
+				tty_draw_line(tty, &screen, span->data.p.px, 0,
+				    span->width, span->x, cy, NULL);
+		}
+	} else
+		tty_draw_line(tty, &screen, offset, 0, width, px, cy, NULL);
 	screen_free(&screen);
 }
 
@@ -1824,7 +1839,8 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 	struct redraw_span	*first;
 	int			 redraw;
 
-	if (c->flags & CLIENT_SUSPENDED)
+	if ((c->flags & CLIENT_SUSPENDED) || (wp != NULL &&
+	    wp->popup_owner != NULL && !window_pane_visible_to_client(wp, c)))
 		return;
 
 	if (flags & REDRAW_STATUS) {
@@ -1893,7 +1909,7 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			screen_write_sync_clear_dirty(wp);
 		} else {
 			TAILQ_FOREACH(loop, &scene->w->panes, entry) {
-				if (!window_pane_is_visible(loop))
+				if (!window_pane_visible_to_client(loop, c))
 					continue;
 				if (loop->base.mode & MODE_SYNC)
 					screen_write_stop_sync(loop);
@@ -1914,7 +1930,7 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			redraw_draw_pane_prompt(&dctx, wp);
 		else {
 			TAILQ_FOREACH(loop, &scene->w->panes, entry) {
-				if (window_pane_is_visible(loop))
+				if (window_pane_visible_to_client(loop, c))
 					redraw_draw_pane_prompt(&dctx, loop);
 			}
 		}

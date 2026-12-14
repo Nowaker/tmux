@@ -18,9 +18,7 @@
 
 #include <sys/types.h>
 
-#include <ctype.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "tmux.h"
 
@@ -32,8 +30,6 @@ static enum cmd_retval	cmd_resize_pane_exec(struct cmd *, struct cmdq_item *);
 
 static enum cmd_retval	cmd_resize_pane_mouse_update(struct cmd *,
 			    struct cmdq_item *);
-static void		cmd_resize_pane_mouse_resize_move_floating(
-			    struct client *, struct mouse_event *);
 static void		cmd_resize_pane_mouse_resize_tiled(struct client *,
 			    struct mouse_event *);
 
@@ -85,6 +81,8 @@ cmd_resize_pane_exec(struct cmd *self, struct cmdq_item *item)
 		return (cmd_resize_pane_mouse_update(self, item));
 
 	if (args_has(args, 'Z')) {
+		if (wp->popup_owner != NULL)
+			return (CMD_RETURN_NORMAL);
 		if (w->flags & WINDOW_ZOOMED)
 			window_unzoom(w, 1);
 		else
@@ -229,7 +227,7 @@ cmd_resize_pane_mouse_update(__unused struct cmd *self, struct cmdq_item *item)
  * generally rectangular, to make it easier to grab the corner, the character
  * next to the corner is also considered the corner.
  */
-static void
+void
 cmd_resize_pane_mouse_resize_move_floating(struct client *c,
     struct mouse_event *m)
 {
@@ -240,14 +238,19 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
 	int			 y, ly, x, lx, sx, sy, new_sx, new_sy;
 	int			 left, right, resizes = 0;
 	int			 new_xoff, new_yoff, old_xoff, old_yoff;
+	int			 popup, top, bottom, drag, dx, dy, frame_sx, min_sx;
+	u_int			 ox, oy, viewport_sx, viewport_sy;
+	enum { DRAG_LEFT = 1, DRAG_RIGHT = 2, DRAG_TOP = 4, DRAG_BOTTOM = 8,
+	       DRAG_MOVE = 16 };
 
 	wp = cmd_mouse_pane(m, NULL, &wl);
-	if (wp == NULL) {
+	if (wp == NULL || (wp->popup_owner != NULL && wp->popup_owner != c)) {
 		c->tty.mouse_drag_update = NULL;
 		return;
 	}
 	w = wl->window;
 	lc = wp->layout_cell;
+	popup = (wp->popup_owner != NULL);
 	sx = wp->sx;
 	sy = wp->sy;
 	old_xoff = wp->xoff;
@@ -262,17 +265,85 @@ cmd_resize_pane_mouse_resize_move_floating(struct client *c,
 		right += wp->scrollbar_style.width + wp->scrollbar_style.pad;
 	}
 
-	y = m->y + m->oy; x = m->x + m->ox;
+	y = m->y + (popup ? 0 : m->oy);
 	if (m->statusat == 0 && y >= (int)m->statuslines)
 		y -= m->statuslines;
 	else if (m->statusat > 0 && y >= m->statusat)
 		y = m->statusat - 1;
-	ly = m->ly + m->oy; lx = m->lx + m->ox;
+	ly = m->ly + (popup ? 0 : m->oy);
 	if (m->statusat == 0 && ly >= (int)m->statuslines)
 		ly -= m->statuslines;
 	else if (m->statusat > 0 && ly >= m->statusat)
 		ly = m->statusat - 1;
 
+	if (popup) {
+		/* A drag over the scrollbar may not carry the viewport offset. */
+		tty_window_offset(&c->tty, &ox, &oy, &viewport_sx, &viewport_sy);
+		y += oy;
+		ly += oy;
+		dx = (int)m->x - (int)m->lx;
+		dy = y - ly;
+		if ((m->key & KEYC_MASK_KEY) != KEYC_DRAGGING) {
+			/* Use the grab, not a later pointer on a clamped edge. */
+			lx = m->lx + ox;
+			top = (ly == old_yoff - 1);
+			bottom = (ly == old_yoff + sy);
+			drag = 0;
+			if (lx == left || ((top || bottom) && lx == left + 1))
+				drag = DRAG_LEFT;
+			else if (lx == right || ((top || bottom) && lx == right + 1))
+				drag = DRAG_RIGHT;
+			if (top)
+				drag |= (drag == 0 ? DRAG_MOVE : DRAG_TOP);
+			else if (bottom)
+				drag |= DRAG_BOTTOM;
+			c->tty.mouse_popup_drag = drag;
+		} else
+			drag = c->tty.mouse_popup_drag;
+
+		/* The cell includes the scrollbar strip, not the border. */
+		frame_sx = right - left - 1;
+		min_sx = PANE_MINIMUM + frame_sx - sx;
+		new_sx = frame_sx;
+		new_sy = sy;
+		new_xoff = left + 1;
+		new_yoff = old_yoff;
+		if (drag & (DRAG_LEFT|DRAG_RIGHT)) {
+			new_sx += (drag & DRAG_LEFT) ? -dx : dx;
+			if (new_sx < min_sx)
+				new_sx = min_sx;
+			if (drag & DRAG_LEFT)
+				new_xoff += frame_sx - new_sx;
+		}
+		if (drag & DRAG_MOVE) {
+			new_xoff += dx;
+			new_yoff += dy;
+		} else if (drag & (DRAG_TOP|DRAG_BOTTOM)) {
+			new_sy += (drag & DRAG_TOP) ? -dy : dy;
+			if (new_sy < PANE_MINIMUM)
+				new_sy = PANE_MINIMUM;
+			if (drag & DRAG_TOP)
+				new_yoff += sy - new_sy;
+		}
+
+		/* Only replace requested geometry on the axes changed by the drag. */
+		if (new_sx != frame_sx || new_xoff != left + 1) {
+			lc->g.sx = new_sx;
+			lc->g.xoff = new_xoff;
+			resizes++;
+		}
+		if (new_sy != sy || new_yoff != old_yoff) {
+			lc->g.sy = new_sy;
+			lc->g.yoff = new_yoff;
+			resizes++;
+		}
+		if (resizes != 0)
+			layout_fix_popup(wp);
+		return;
+	}
+
+	x = m->x + m->ox;
+	lx = m->lx + m->ox;
 	if ((lx == left || lx == left + 1) && ly == wp->yoff - 1) {
 		/* Top left corner. */
 		new_sx = lc->g.sx + (lx - x);

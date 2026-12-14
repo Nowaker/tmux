@@ -392,11 +392,9 @@ cmd_display_popup_exec(struct cmd *self, struct cmdq_item *item)
 {
 	struct args		*args = cmd_get_args(self);
 	struct cmd_find_state	*target = cmdq_get_target(item);
-	struct session		*s = target->s;
 	struct client		*tc = cmdq_get_target_client(item);
-	struct winlink		*wl = target->wl;
-	struct window		*w = wl->window;
-	struct window_pane	*wp = target->wp, *new_wp = NULL;
+	struct window		*w;
+	struct window_pane	*new_wp = NULL;
 	struct spawn_context	 sc = { 0 };
 	struct layout_cell	*lc = NULL;
 	struct layout_geometry	 lg;
@@ -411,13 +409,26 @@ cmd_display_popup_exec(struct cmd *self, struct cmdq_item *item)
 	long long		 ll;
 
 	if (args_has(args, 'C')) {
-		if (w->modal != NULL)
-			server_kill_pane(w->modal);
+		if (tc != NULL && tc->popup != NULL)
+			server_kill_pane(tc->popup);
 		return (CMD_RETURN_NORMAL);
 	}
-	if (tc->flags & CLIENT_CONTROL)
+	if (tc == NULL || (~tc->flags & CLIENT_ATTACHED) ||
+	    (tc->flags & (CLIENT_CONTROL|CLIENT_UNATTACHEDFLAGS)) ||
+	    tc->session == NULL || tc->session->curw == NULL)
 		return (CMD_RETURN_NORMAL);
-	if (w->modal != NULL)
+	if (args_has(args, 'c') && !args_has(args, 't'))
+		cmd_find_from_client(target, tc, 0);
+	w = target->w;
+	if (tc->session->curw->window != w) {
+		if (args_has(args, 't')) {
+			cmdq_error(item, "target pane is not in the target "
+			    "client's current window: %s", args_get(args, 't'));
+			return (CMD_RETURN_ERROR);
+		}
+		return (CMD_RETURN_NORMAL);
+	}
+	if (tc->popup != NULL || w->modal != NULL)
 		return (CMD_RETURN_NORMAL);
 
 	value = args_get(args, 'b');
@@ -472,22 +483,21 @@ cmd_display_popup_exec(struct cmd *self, struct cmdq_item *item)
 		lg.yoff++;
 	}
 
-	window_push_zoom(w, 0, 1);
-	lc = layout_floating_pane(w, wp, &lg);
-	if (lc == NULL) {
-		window_pop_zoom(w);
-		goto out;
-	}
+	/* The popup floats above the layout; it is not a cell of that layout. */
+	lc = layout_create_cell(NULL);
+	lc->flags |= LAYOUT_CELL_FLOATING;
+	layout_set_size(lc, lg.sx, lg.sy, lg.xoff, lg.yoff);
 
 	sc.item = item;
-	sc.s = s;
-	sc.wl = wl;
+	sc.s = target->s;
+	sc.wl = target->wl;
 	sc.tc = tc;
-	sc.wp0 = wp;
+	sc.wp0 = target->wp;
 	sc.lc = lc;
 	sc.idx = -1;
 	sc.cwd = args_get(args, 'd');
-	sc.flags = (SPAWN_FLOATING|SPAWN_MODAL|SPAWN_FLOATOVERZOOM);
+	sc.flags = SPAWN_FLOATING|SPAWN_DETACHED|SPAWN_FLOATOVERZOOM|SPAWN_POPUP;
+	sc.popup_lines = lines;
 
 	if (count != 1 || *args_string(args, 0) != '\0')
 		args_to_vector(args, &sc.argc, &sc.argv);
@@ -503,15 +513,12 @@ cmd_display_popup_exec(struct cmd *self, struct cmdq_item *item)
 		cmdq_error(item, "create pane failed: %s", cause);
 		free(cause);
 		cause = NULL;
-		window_pop_zoom(w);
 		goto fail;
 	}
-	window_pop_zoom(w);
 	new_wp->flags |= PANE_CAPTUREALLKEYS;
 	if (!args_has(args, 'E'))
 		new_wp->flags |= PANE_CLOSEONCANCEL;
 
-	options_set_number(new_wp->options, "pane-border-lines", lines);
 	if (args_has(args, 'E') > 1) {
 		if (args_has(args, 'k'))
 			options_set_number(new_wp->options, "remain-on-exit", 4);
@@ -563,7 +570,9 @@ cmd_display_popup_exec(struct cmd *self, struct cmdq_item *item)
 	}
 
 	new_wp->wait_item = item;
-	server_redraw_session(s);
+	window_update_focus(w);
+	tty_update_client_offset(tc);
+	server_redraw_client(tc);
 	if (sc.argv != NULL)
 		cmd_free_argv(sc.argc, sc.argv);
 	environ_free(sc.environ);
@@ -579,11 +588,8 @@ out:
 
 fail:
 	free(cause);
-	if (new_wp != NULL) {
-		server_client_remove_pane(new_wp);
-		layout_close_pane(new_wp);
-		window_remove_pane(new_wp->window, new_wp);
-	}
+	if (new_wp != NULL)
+		server_kill_pane(new_wp);
 	if (sc.argv != NULL)
 		cmd_free_argv(sc.argc, sc.argv);
 	environ_free(sc.environ);

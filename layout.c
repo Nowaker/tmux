@@ -417,19 +417,127 @@ layout_add_horizontal_border(struct layout_cell *root, struct layout_cell *lc,
 	return (0);
 }
 
+static void
+layout_clamp_floating_geometry(struct layout_geometry *g, u_int sx, u_int sy,
+    u_int pad)
+{
+	u_int avail;
+
+	avail = (sx > 2 * pad) ? sx - 2 * pad : 0;
+	if (g->sx > avail)
+		g->sx = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
+	avail = (sy > 2 * pad) ? sy - 2 * pad : 0;
+	if (g->sy > avail)
+		g->sy = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
+	if (g->xoff + g->sx + pad > sx) {
+		if (g->sx + 2 * pad >= sx)
+			g->xoff = pad;
+		else
+			g->xoff = sx - g->sx - pad;
+	}
+	if (g->yoff + g->sy + pad > sy) {
+		if (g->sy + 2 * pad >= sy)
+			g->yoff = pad;
+		else
+			g->yoff = sy - g->sy - pad;
+	}
+}
+
+static u_int
+layout_reserve_scrollbar(struct window_pane *wp, u_int sx)
+{
+	int	sb_w = wp->scrollbar_style.width, sb_pad = wp->scrollbar_style.pad;
+
+	if (!window_pane_scrollbar_reserve(wp))
+		return (sx);
+	if (sb_w < 1)
+		sb_w = 1;
+	if (sb_pad < 0)
+		sb_pad = 0;
+	if ((int)sx - sb_w - sb_pad < PANE_MINIMUM) {
+		if (wp->window->sb_pos == PANE_SCROLLBARS_LEFT)
+			wp->xoff += (int)sx - PANE_MINIMUM;
+		return (PANE_MINIMUM);
+	}
+	if (wp->window->sb_pos == PANE_SCROLLBARS_LEFT)
+		wp->xoff += sb_w + sb_pad;
+	return (sx - sb_w - sb_pad);
+}
+
+static void
+layout_clamp_popup_axis(int *off, u_int *size, u_int origin, u_int length,
+    u_int pad)
+{
+	int	first, last;
+
+	/* On a tiny client, keep the pane visible even if its border clips. */
+	if (length < PANE_MINIMUM + 2 * pad)
+		pad = 0;
+	if (*size > length - 2 * pad)
+		*size = length - 2 * pad;
+	first = origin + pad;
+	last = origin + length - pad - *size;
+	if (*off < first)
+		*off = first;
+	else if (*off > last)
+		*off = last;
+}
+
+/* Refit the private popup without changing the shared layout or scene. */
+void
+layout_fix_popup(struct window_pane *wp)
+{
+	struct client		*owner = wp->popup_owner;
+	struct window		*w = wp->window;
+	struct layout_geometry	 g;
+	int			 old_xoff = wp->xoff, old_yoff = wp->yoff;
+	u_int			 ox, oy, sx, sy, pad;
+
+	if (wp->layout_cell == NULL || server_client_get_popup(owner) != wp)
+		return;
+	tty_window_offset(&owner->tty, &ox, &oy, &sx, &sy);
+	if (ox >= w->sx || oy >= w->sy)
+		return;
+	if (sx > w->sx - ox)
+		sx = w->sx - ox;
+	if (sy > w->sy - oy)
+		sy = w->sy - oy;
+	if (sx == 0 || sy == 0)
+		return;
+	/* Keep the requested geometry in the cell for later pan or growth. */
+	g = wp->layout_cell->g;
+	pad = window_pane_get_pane_lines(wp) != PANE_LINES_NONE;
+	layout_clamp_popup_axis(&g.xoff, &g.sx, ox, sx, pad);
+	layout_clamp_popup_axis(&g.yoff, &g.sy, oy, sy, pad);
+	wp->xoff = g.xoff;
+	wp->yoff = g.yoff;
+	sx = layout_reserve_scrollbar(wp, g.sx);
+	if (wp->xoff == old_xoff && wp->yoff == old_yoff &&
+	    sx == wp->sx && g.sy == wp->sy)
+		return;
+	window_pane_resize(wp, sx, g.sy);
+	redraw_free_scene(owner->redraw_scene);
+	owner->redraw_scene = NULL;
+	server_redraw_client(owner);
+}
+
 /* Update pane offsets and sizes based on their cells. */
 void
 layout_fix_panes(struct window *w, struct window_pane *skip)
 {
 	struct window_pane	*wp;
 	struct layout_cell	*lc, *root = w->layout_root;
-	int			 status, sb_w, sb_pad;
+	int			 status;
 	int			 old_xoff, old_yoff, changed = 0;
 	u_int			 sx, sy, old_sx, old_sy;
 
 	TAILQ_FOREACH(wp, &w->panes, entry) {
 		if ((lc = wp->layout_cell) == NULL || wp == skip)
 			continue;
+		if (wp->popup_owner != NULL) {
+			layout_fix_popup(wp);
+			continue;
+		}
 
 		old_xoff = wp->xoff;
 		old_yoff = wp->yoff;
@@ -469,29 +577,7 @@ layout_fix_panes(struct window *w, struct window_pane *skip)
 		if (layout_pane_grows_over_separator(wp, LAYOUT_LEFTRIGHT, 0))
 			sx++;
 
-		if (window_pane_scrollbar_reserve(wp)) {
-			sb_w = wp->scrollbar_style.width;
-			sb_pad = wp->scrollbar_style.pad;
-			if (sb_w < 1)
-				sb_w = 1;
-			if (sb_pad < 0)
-				sb_pad = 0;
-			if (w->sb_pos == PANE_SCROLLBARS_LEFT) {
-				if ((int)sx - sb_w - sb_pad < PANE_MINIMUM) {
-					wp->xoff = wp->xoff +
-					    (int)sx - PANE_MINIMUM;
-					sx = PANE_MINIMUM;
-				} else {
-					sx = sx - sb_w - sb_pad;
-					wp->xoff = wp->xoff + sb_w + sb_pad;
-				}
-			} else /* sb_pos == PANE_SCROLLBARS_RIGHT */
-				if ((int)sx - sb_w - sb_pad < PANE_MINIMUM)
-					sx = PANE_MINIMUM;
-				else
-					sx = sx - sb_w - sb_pad;
-		}
-
+		sx = layout_reserve_scrollbar(wp, sx);
 		window_pane_resize(wp, sx, sy);
 
 		if (wp->xoff != old_xoff ||
@@ -964,40 +1050,19 @@ layout_clamp_floating_panes(struct window *w, u_int sx, u_int sy)
 {
 	struct window_pane	*wp;
 	struct layout_cell	*lc;
-	u_int			 pad, avail, csx, csy;
+	u_int			 pad;
 
 	TAILQ_FOREACH(wp, &w->z_index, zentry) {
 		lc = wp->layout_cell;
-		if (lc == NULL || (~lc->flags & LAYOUT_CELL_FLOATING))
+		if (wp->popup_owner != NULL || lc == NULL ||
+		    (~lc->flags & LAYOUT_CELL_FLOATING))
 			continue;
 		if (window_pane_get_pane_lines(wp) == PANE_LINES_NONE)
 			pad = 0;
 		else
 			pad = 1;
 
-		csx = lc->g.sx;
-		avail = (sx > 2 * pad) ? sx - 2 * pad : 0;
-		if (csx > avail)
-			csx = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
-		csy = lc->g.sy;
-		avail = (sy > 2 * pad) ? sy - 2 * pad : 0;
-		if (csy > avail)
-			csy = (avail > PANE_MINIMUM) ? avail : PANE_MINIMUM;
-		if (csx != lc->g.sx || csy != lc->g.sy)
-			layout_set_size(lc, csx, csy, lc->g.xoff, lc->g.yoff);
-
-		if (lc->g.xoff + lc->g.sx + pad > sx) {
-			if (lc->g.sx + 2 * pad >= sx)
-				lc->g.xoff = pad;
-			else
-				lc->g.xoff = sx - lc->g.sx - pad;
-		}
-		if (lc->g.yoff + lc->g.sy + pad > sy) {
-			if (lc->g.sy + 2 * pad >= sy)
-				lc->g.yoff = pad;
-			else
-				lc->g.yoff = sy - lc->g.sy - pad;
-		}
+		layout_clamp_floating_geometry(&lc->g, sx, sy, pad);
 	}
 }
 
@@ -1725,6 +1790,10 @@ layout_close_pane(struct window_pane *wp)
 
 	if (wp->layout_cell == NULL)
 		return;
+	if (wp->popup_owner != NULL) {
+		layout_free_cell(wp->layout_cell, 0);
+		return;
+	}
 
 	/* Remove the cell. */
 	layout_destroy_cell(w, wp->layout_cell, &w->layout_root);

@@ -50,9 +50,19 @@ cmd_rotate_window_exec(struct cmd *self, struct cmdq_item *item)
 	struct winlink		*wl = target->wl;
 	struct window		*w = wl->window;
 	struct window_pane	*wp, *wp2;
+	struct window_panes	 popups;
 	struct layout_cell	*lc;
 	u_int			 sx, sy, xoff, yoff;
 
+	if (window_count_panes(w, 1) < 2)
+		return (CMD_RETURN_NORMAL);
+	TAILQ_INIT(&popups);
+	TAILQ_FOREACH_SAFE(wp, &w->panes, entry, wp2) {
+		if (wp->popup_owner != NULL) {
+			TAILQ_REMOVE(&w->panes, wp, entry);
+			TAILQ_INSERT_TAIL(&popups, wp, entry);
+		}
+	}
 	window_push_zoom(w, 0, args_has(args, 'Z'));
 
 	if (args_has(args, 'D')) {
@@ -107,6 +117,7 @@ cmd_rotate_window_exec(struct cmd *self, struct cmdq_item *item)
 			wp = TAILQ_FIRST(&w->panes);
 	}
 
+	TAILQ_CONCAT(&w->panes, &popups, entry);
 	window_set_active_pane(w, wp, 1);
 	cmd_find_from_winlink_pane(current, wl, wp, 0);
 	window_pop_zoom(w);

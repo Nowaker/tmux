@@ -105,7 +105,7 @@ cmd_break_pane_exec(struct cmd *self, struct cmdq_item *item)
 	int			 idx = target->idx, before, old_idx = wl->idx;
 	const char		*template, *name = args_get(args, 'n');
 
-	if (wp == w->modal) {
+	if (wp == w->modal || wp->popup_owner != NULL) {
 		cmdq_error(item, "pane is modal");
 		return (CMD_RETURN_ERROR);
 	}

@@ -346,6 +346,57 @@ server_client_fire_resized(struct client *c, u_int old_sx, u_int old_sy)
 	events_fire("client-resized", ep);
 }
 
+struct window_pane *
+server_client_get_popup(struct client *c)
+{
+	if (c->popup == NULL || c->session == NULL ||
+	    c->session->curw == NULL ||
+	    c->session->curw->window != c->popup->window)
+		return (NULL);
+	return (c->popup);
+}
+
+struct window_pane *
+server_client_get_modal(struct client *c)
+{
+	struct window_pane *wp = server_client_get_popup(c);
+
+	if (wp != NULL)
+		return (wp);
+	return (c->session->curw->window->modal);
+}
+
+struct window_pane *
+server_client_get_active(struct client *c)
+{
+	struct window_pane *wp = server_client_get_modal(c);
+
+	if (wp != NULL)
+		return (wp);
+	return (c->session->curw->window->active);
+}
+
+void
+server_client_check_popup(struct client *c)
+{
+	if (c->popup != NULL && ((c->flags & (CLIENT_DEAD|CLIENT_EXIT)) ||
+	    server_client_get_popup(c) == NULL))
+		server_kill_pane(c->popup);
+}
+
+void
+server_client_reset_drag(struct client *c)
+{
+	c->tty.mouse_drag_update = NULL;
+	c->tty.mouse_drag_release = NULL;
+	c->tty.mouse_drag_flag = 0;
+	c->tty.mouse_drag_status = 0;
+	c->tty.mouse_popup_drag = 0;
+	c->tty.mouse_scrolling_flag = 0;
+	c->tty.mouse_slider_mpos = -1;
+	c->tty.mouse_last_pane = -1;
+}
+
 /* Set client session. */
 void
 server_client_set_session(struct client *c, struct session *s)
@@ -358,6 +409,8 @@ server_client_set_session(struct client *c, struct session *s)
 		c->last_session = NULL;
 	c->session = s;
 	c->flags |= CLIENT_FOCUSED;
+	if (old != s && c->popup != NULL)
+		server_kill_pane(c->popup);
 
 	if (old != NULL && old->curw != NULL)
 		window_update_focus(old->curw->window);
@@ -395,6 +448,7 @@ server_client_lost(struct client *c)
 
 	cfg_client_lost(c);
 	c->flags |= CLIENT_DEAD;
+	server_client_check_popup(c);
 
 	status_prompt_clear(c);
 	status_message_clear(c);
@@ -610,7 +664,7 @@ server_client_update_scrollbar_hover(struct client *c, int type, int px, int py)
 		return;
 
 	TAILQ_FOREACH(wp, &w->panes, entry) {
-		if (!window_pane_is_visible(wp))
+		if (!window_pane_visible_to_client(wp, c))
 			continue;
 		if (server_client_in_scrollbar_area(wp, px, py)) {
 			wp->sb_auto_hover = 1;
@@ -624,8 +678,8 @@ server_client_update_scrollbar_hover(struct client *c, int type, int px, int py)
 
 /* Is the mouse inside a pane? */
 static enum key_code_mouse_location
-server_client_check_mouse_in_pane(struct window_pane *wp, int px, int py,
-    u_int *sl_mpos)
+server_client_check_mouse_in_pane(struct client *c, struct window_pane *wp,
+    int px, int py, u_int *sl_mpos)
 {
 	struct window		*w = wp->window;
 	struct window_pane	*fwp;
@@ -723,7 +777,8 @@ server_client_check_mouse_in_pane(struct window_pane *wp, int px, int py,
 	} else {
 		/* Try the pane borders. */
 		TAILQ_FOREACH(fwp, &w->panes, entry) {
-			if (!window_pane_is_visible(fwp))
+			if (!window_pane_visible_to_client(fwp, c) ||
+			    (wp->popup_owner != NULL && fwp != wp))
 				continue;
 			if (window_pane_is_floating(fwp) &&
 			    window_pane_get_pane_lines(fwp) == PANE_LINES_NONE)
@@ -778,6 +833,7 @@ server_client_check_mouse(struct client *c, struct key_event *event)
 	struct window			*w = s->curw->window;
 	struct winlink			*fwl;
 	struct window_pane		*wp, *fwp, *lwp = NULL;
+	struct window_pane		*modal = server_client_get_modal(c);
 	u_int				 x, y, sx, sy, px, py, n, sl_mpos = 0;
 	u_int				 b, bn;
 	int				 ignore = 0;
@@ -794,6 +850,8 @@ server_client_check_mouse(struct client *c, struct key_event *event)
 	/* Find last pane, if any. */
 	if (c->tty.mouse_last_pane != -1) {
 		lwp = window_pane_find_by_id(c->tty.mouse_last_pane);
+		if (lwp != NULL && lwp->popup_owner != NULL && lwp != modal)
+			lwp = NULL;
 		if (lwp != NULL)
 			log_debug("%s mouse last pane %%%u", c->name, lwp->id);
 	}
@@ -885,6 +943,13 @@ have_event:
 	if (m->statusat != -1 &&
 	    y >= (u_int)m->statusat &&
 	    y < m->statusat + m->statuslines) {
+		if (type == KEYC_TYPE_MOUSEUP && modal != NULL &&
+		    modal->popup_owner == c && c->tty.mouse_drag_flag != 0 &&
+		    c->tty.mouse_drag_update ==
+		    cmd_resize_pane_mouse_resize_move_floating) {
+			server_client_reset_drag(c);
+			return (KEYC_UNKNOWN);
+		}
 		if (type == KEYC_TYPE_MOUSEDRAG && c->tty.mouse_drag_flag == 0)
 			c->tty.mouse_drag_status = 1;
 		sr = status_get_range(c, x, y - m->statusat);
@@ -904,7 +969,8 @@ have_event:
 				break;
 			case STYLE_RANGE_PANE:
 				fwp = window_pane_find_by_id(sr->argument);
-				if (fwp == NULL)
+				if (fwp == NULL || (fwp->popup_owner != NULL &&
+				    fwp != modal))
 					return (KEYC_UNKNOWN);
 				m->wp = sr->argument;
 
@@ -958,7 +1024,7 @@ have_event:
 			}
 		}
 	}
-	if (w->modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
+	if (modal != NULL && loc != KEYC_MOUSE_LOCATION_NOWHERE)
 		return (KEYC_UNKNOWN);
 
 	/*
@@ -989,9 +1055,8 @@ have_event:
 		}
 		px = px + m->ox;
 		py = py + m->oy;
-		if (w->modal != NULL &&
-		    !window_pane_contains(w->modal, px, py)) {
-			if (lwp == w->modal &&
+		if (modal != NULL && !window_pane_contains(modal, px, py)) {
+			if (lwp == modal &&
 			    c->tty.mouse_drag_flag != 0 &&
 			    (type == KEYC_TYPE_MOUSEDRAG ||
 			    type == KEYC_TYPE_MOUSEUP)) {
@@ -1003,17 +1068,12 @@ have_event:
 			} else {
 				server_client_update_scrollbar_hover(c, type,
 				    -1, -1);
-				c->tty.mouse_drag_update = NULL;
-				c->tty.mouse_drag_release = NULL;
-				c->tty.mouse_drag_flag = 0;
-				c->tty.mouse_scrolling_flag = 0;
-				c->tty.mouse_slider_mpos = -1;
-				c->tty.mouse_last_pane = -1;
-				if ((w->modal->flags & PANE_CLOSEONCLICK) &&
+				server_client_reset_drag(c);
+				if ((modal->flags & PANE_CLOSEONCLICK) &&
 				    (type == KEYC_TYPE_MOUSEDOWN ||
 				    type == KEYC_TYPE_SECONDCLICK ||
 				    type == KEYC_TYPE_TRIPLECLICK))
-					server_kill_pane(w->modal);
+					server_kill_pane(modal);
 				return (KEYC_UNKNOWN);
 			}
 		}
@@ -1026,7 +1086,7 @@ have_event:
 			wp = lwp;
 		} else {
 			/* Try inside the pane. */
-			wp = window_get_active_at(w, px, py);
+			wp = window_get_active_at(w, c, px, py);
 		}
 		if (wp == NULL) {
 			loc = KEYC_MOUSE_LOCATION_EMPTY;
@@ -1034,7 +1094,7 @@ have_event:
 			log_debug("mouse %u,%u on empty area", x, y);
 		} else {
 			if (!modal_drag) {
-				loc = server_client_check_mouse_in_pane(wp, px,
+				loc = server_client_check_mouse_in_pane(c, wp, px,
 				    py, &sl_mpos);
 			}
 			if (loc == KEYC_MOUSE_LOCATION_PANE) {
@@ -1101,6 +1161,7 @@ have_event:
 
 		c->tty.mouse_drag_update = NULL;
 		c->tty.mouse_drag_release = NULL;
+		c->tty.mouse_popup_drag = 0;
 		c->tty.mouse_scrolling_flag = 0;
 
 		/*
@@ -1117,7 +1178,7 @@ have_event:
 	if (type == KEYC_TYPE_MOUSEMOVE && loc == KEYC_MOUSE_LOCATION_PANE) {
 		key = KEYC_MOUSEMOVE_PANE;
 		if (wp != NULL &&
-		    wp != w->active &&
+		    wp != w->active && wp->popup_owner == NULL &&
 		    options_get_number(s->options, "focus-follows-mouse")) {
 			window_redraw_active_switch(w, wp);
 			window_set_active_pane(w, wp, 1);
@@ -1148,7 +1209,7 @@ have_event:
 
 		/* Change the pane if the drag did not start on status line. */
 		if (!c->tty.mouse_drag_status && lwp == NULL) {
-			lwp = wp = window_get_active_at(w, px, py);
+			lwp = wp = window_get_active_at(w, c, px, py);
 			if (wp != NULL)
 				c->tty.mouse_last_pane = wp->id;
 		}
@@ -1427,9 +1488,17 @@ server_client_key_callback(struct cmdq_item *item, void *data)
 	}
 
 	/* Find affected pane. */
-	if (!KEYC_IS_MOUSE(key) || cmd_find_from_mouse(&fs, m, 0) != 0)
-		cmd_find_from_client(&fs, c, 0);
+	if (!KEYC_IS_MOUSE(key) || cmd_find_from_mouse(&fs, m, 0) != 0) {
+		wp = server_client_get_active(c);
+		if (wp != NULL)
+			cmd_find_from_winlink_pane(&fs, wl, wp, 0);
+		else
+			cmd_find_from_client(&fs, c, 0);
+	}
 	wp = fs.wp;
+	if (wp != NULL && wp->popup_owner != NULL &&
+	    !window_pane_visible_to_client(wp, c))
+		goto out;
 
 	/* Forward mouse keys if disabled. */
 	if (KEYC_IS_MOUSE(key) && !options_get_number(s->options, "mouse"))
@@ -1721,11 +1790,11 @@ server_client_handle_key0(struct client *c, struct key_event *event,
 			status_message_clear(c);
 		}
 
-		wp = s->curw->window->active;
+		wp = server_client_get_active(c);
 		if (server_client_handle_dead_key(wp, event->key))
 			return (0);
 		if (wp != NULL &&
-		    wp == wp->window->modal &&
+		    wp == server_client_get_modal(c) &&
 		    (wp->flags & PANE_CLOSEONCANCEL) &&
 		    (event->key == '\033' || event->key == ('c'|KEYC_CTRL))) {
 			server_kill_pane(wp);
@@ -1743,6 +1812,28 @@ server_client_handle_key0(struct client *c, struct key_event *event,
 					return (0);
 				m->valid = 1;
 				m->key = key;
+				if ((key & KEYC_MASK_KEY) == KEYC_DRAGGING) {
+					tty_sync_start(&c->tty);
+					c->tty.mouse_drag_update(c, m);
+					return (0);
+				}
+				if (wp->popup_owner != NULL &&
+				    options_get_number(s->options, "mouse")) {
+					if (key == KEYC_MOUSEDOWN1_BORDER ||
+					    key == (KEYC_MOUSEDOWN1_BORDER|KEYC_META))
+						return (0);
+					if (key == KEYC_MOUSEDRAG1_BORDER)
+						c->tty.mouse_drag_update =
+						    cmd_resize_pane_mouse_resize_move_floating;
+					else if (key == (KEYC_MOUSEDRAG1_PANE|KEYC_META) ||
+					    key == (KEYC_MOUSEDRAG1_BORDER|KEYC_META))
+						c->tty.mouse_drag_update = cmd_join_pane_mouse_move;
+					if (c->tty.mouse_drag_update != NULL) {
+						tty_sync_start(&c->tty);
+						c->tty.mouse_drag_update(c, m);
+						return (0);
+					}
+				}
 			}
 			window_pane_key(wp, c, s, s->curw, key, m);
 			return (0);
@@ -1761,17 +1852,17 @@ server_client_handle_key0(struct client *c, struct key_event *event,
 			}
 		}
 
-		wp = s->curw->window->active;
+		wp = server_client_get_active(c);
 		if (wp == NULL || !window_pane_has_prompt(wp)) {
 			TAILQ_FOREACH(wp, &s->curw->window->panes, entry) {
 				if (window_pane_has_prompt(wp) &&
-				    window_pane_is_visible(wp))
+				    window_pane_visible_to_client(wp, c))
 					break;
 			}
 		}
 		if (wp != NULL &&
 		    window_pane_has_prompt(wp) &&
-		    window_pane_is_visible(wp)) {
+		    window_pane_visible_to_client(wp, c)) {
 			switch (window_pane_prompt_key(wp, c, event->key,
 			    &event->m)) {
 			case PROMPT_KEY_HANDLED:
@@ -1850,6 +1941,7 @@ server_client_loop(void)
 
 	/* Check clients. */
 	TAILQ_FOREACH(c, &clients, entry) {
+		server_client_check_popup(c);
 		server_client_check_exit(c, 0);
 		if (c->session != NULL && c->session->curw != NULL) {
 			server_client_check_modes(c);
@@ -1895,9 +1987,8 @@ server_client_pane_resize_ready(struct window_pane *wp)
 
 /*
  * Tell panes about their new size. While the barrier is dirty every queued
- * resize is drained at once, including from panes still inside their debounce,
- * so that the deadline started afterwards covers every pane in the window
- * rather than only the ones that happened to be ready.
+ * shared resize is drained at once, including from panes still inside their
+ * debounce, so the deadline covers every shared pane, not just the ready ones.
  */
 static void
 server_client_check_window_pane_resize(struct window *w)
@@ -1909,7 +2000,7 @@ server_client_check_window_pane_resize(struct window *w)
 	TAILQ_FOREACH(wp, &w->panes, entry) {
 		if (wp->fd == -1)
 			continue;
-		if (!drain) {
+		if (!drain || wp->popup_owner != NULL) {
 			if (server_client_pane_resize_ready(wp))
 				server_client_check_pane_resize(wp, 0);
 			continue;
@@ -2164,8 +2255,8 @@ server_client_prompt_cursor(struct client *c, struct window_pane *wp, int *mode,
 	*cx = px - ox;
 	*cy = py - oy;
 
-	r = window_visible_ranges(wp, *cx, *cy, 1, NULL);
-	if (window_position_is_visible(r, *cx)) {
+	r = window_visible_ranges(wp, px, py, 1, NULL);
+	if (window_position_is_visible(r, px)) {
 		if (status_at_line(c) == 0)
 			*cy += status_line_size(c);
 		*mode |= MODE_CURSOR;
@@ -2187,7 +2278,7 @@ server_client_reset_state(struct client *c)
 {
 	struct tty		*tty = &c->tty;
 	struct window		*w = c->session->curw->window;
-	struct window_pane	*wp = w->active, *loop;
+	struct window_pane	*wp = server_client_get_active(c), *loop;
 	struct screen		*s = NULL;
 	struct options		*oo = c->session->options;
 	int			 mode = 0, cursor, flags, pane_mode = 0;
@@ -2270,8 +2361,8 @@ server_client_reset_state(struct client *c)
 				cx = wp->xoff + (int)s->cx - (int)ox;
 				cy = wp->yoff + (int)s->cy - (int)oy;
 
-				r = window_visible_ranges(wp, cx, cy, 1, NULL);
-				if (!window_position_is_visible(r, cx))
+				r = window_visible_ranges(wp, cx + ox, cy + oy, 1, NULL);
+				if (!window_position_is_visible(r, cx + ox))
 					cursor = 0;
 
 				if (window_pane_scrollbar_overlay_visible(wp)) {
@@ -2314,7 +2405,8 @@ server_client_reset_state(struct client *c)
 		if (w->menu == NULL) {
 			mode &= ~ALL_MOUSE_MODES;
 			TAILQ_FOREACH(loop, &w->panes, entry) {
-				if (loop->screen->mode & MODE_MOUSE_ALL)
+				if ((loop->popup_owner == NULL || loop == wp) &&
+				    (loop->screen->mode & MODE_MOUSE_ALL))
 					mode |= MODE_MOUSE_ALL;
 			}
 		}
@@ -2490,6 +2582,9 @@ server_client_check_modes(struct client *c)
 	if (~c->flags & CLIENT_REDRAWSTATUS)
 		return;
 	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->popup_owner != NULL &&
+		    !window_pane_visible_to_client(wp, c))
+			continue;
 		wme = TAILQ_FIRST(&wp->modes);
 		if (wme != NULL && wme->mode->update != NULL)
 			wme->mode->update(wme);
@@ -2509,7 +2604,8 @@ server_client_any_pane_redraw(struct client *c)
 	if (!TAILQ_EMPTY(&w->damage))
 		return (1);
 	TAILQ_FOREACH(wp, &w->panes, entry) {
-		if (wp->flags & (PANE_REDRAW|PANE_REDRAWSCROLLBAR))
+		if ((wp->flags & (PANE_REDRAW|PANE_REDRAWSCROLLBAR)) &&
+		    (wp->popup_owner == NULL || window_pane_visible_to_client(wp, c)))
 			return (1);
 	}
 	return (0);
@@ -2522,7 +2618,7 @@ server_client_check_redraw(struct client *c)
 	struct session		*s = c->session;
 	struct tty		*tty = &c->tty;
 	struct window		*w = s->curw->window;
-	struct window_pane	*wp;
+	struct window_pane	*wp, *active;
 	int			 needed, tflags, mode = tty->mode;
 	int			 damaged = !TAILQ_EMPTY(&w->damage);
 	struct timeval		 tv = { .tv_usec = 1000 };
@@ -2554,9 +2650,9 @@ server_client_check_redraw(struct client *c)
 		return;
 	}
 	/* A mode can move its cursor without a pane write or a resize. */
-	if (tty->oflag && w->active != NULL &&
-	    !TAILQ_EMPTY(&w->active->modes) &&
-	    ((w->active->flags & PANE_REDRAW) || (c->flags & CLIENT_REDRAWWINDOW)))
+	active = w->modal != NULL ? w->modal : w->active;
+	if (tty->oflag && active != NULL && !TAILQ_EMPTY(&active->modes) &&
+	    ((active->flags & PANE_REDRAW) || (c->flags & CLIENT_REDRAWWINDOW)))
 		tty_update_client_offset(c);
 
 	/* Ignore output queued within the current synchronized frame. */
@@ -2581,6 +2677,9 @@ server_client_check_redraw(struct client *c)
 			return;
 		}
 		TAILQ_FOREACH(wp, &w->panes, entry) {
+			if (wp->popup_owner != NULL &&
+			    !window_pane_visible_to_client(wp, c))
+				continue;
 			if (wp->flags & PANE_REDRAW) {
 				c->flags |= CLIENT_REDRAWWINDOW;
 				break;
@@ -2606,6 +2705,9 @@ server_client_check_redraw(struct client *c)
 	 */
 	if (~c->flags & CLIENT_REDRAWWINDOW) {
 		TAILQ_FOREACH(wp, &w->panes, entry) {
+			if (wp->popup_owner != NULL &&
+			    !window_pane_visible_to_client(wp, c))
+				continue;
 			if (wp->flags & PANE_REDRAW) {
 				log_debug("%s: redraw pane %%%u", __func__,
 				    wp->id);

@@ -142,6 +142,8 @@ layout_set_link_floating(struct window *w, struct layout_cell *lcroot)
 	struct layout_cell	*lc;
 
 	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->popup_owner != NULL)
+			continue;
 		lc = wp->layout_cell;
 		if (!layout_cell_is_tiled(lc)) {
 			TAILQ_INSERT_TAIL(&lcroot->cells, lc, entry);
@@ -181,6 +183,8 @@ layout_set_even(struct window *w, enum layout_type type)
 	layout_make_node(lcroot, type);
 
 	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->popup_owner != NULL)
+			continue;
 		lcchild = wp->layout_cell;
 		TAILQ_INSERT_TAIL(&lcroot->cells, lcchild, entry);
 		lcchild->parent = lcroot;
@@ -291,7 +295,7 @@ layout_set_main_h(struct window *w)
 		TAILQ_INSERT_TAIL(&lcroot->cells, lcother, entry);
 
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp == wpmain)
+			if (wp == wpmain || wp->popup_owner != NULL)
 				continue;
 			lcchild = wp->layout_cell;
 			TAILQ_INSERT_TAIL(&lcother->cells, lcchild, entry);
@@ -390,7 +394,7 @@ layout_set_main_h_mirrored(struct window *w)
 		TAILQ_INSERT_HEAD(&lcroot->cells, lcother, entry);
 
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp == wpmain)
+			if (wp == wpmain || wp->popup_owner != NULL)
 				continue;
 			lcchild = wp->layout_cell;
 			TAILQ_INSERT_TAIL(&lcother->cells, lcchild, entry);
@@ -489,7 +493,7 @@ layout_set_main_v(struct window *w)
 		TAILQ_INSERT_TAIL(&lcroot->cells, lcother, entry);
 
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp == wpmain)
+			if (wp == wpmain || wp->popup_owner != NULL)
 				continue;
 			lcchild = wp->layout_cell;
 			TAILQ_INSERT_TAIL(&lcother->cells, lcchild, entry);
@@ -589,7 +593,7 @@ layout_set_main_v_mirrored(struct window *w)
 		TAILQ_INSERT_HEAD(&lcroot->cells, lcother, entry);
 
 		TAILQ_FOREACH(wp, &w->panes, entry) {
-			if (wp == wpmain)
+			if (wp == wpmain || wp->popup_owner != NULL)
 				continue;
 			lcchild = wp->layout_cell;
 			TAILQ_INSERT_TAIL(&lcother->cells, lcchild, entry);

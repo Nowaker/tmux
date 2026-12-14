@@ -162,6 +162,8 @@ window_panes_pane_floating(struct window_pane *wp)
 static int
 window_panes_pane_visible(struct window_pane *wp)
 {
+	if (wp->popup_owner != NULL)
+		return (0);
 	if (wp->saved_layout_cell != NULL)
 		return (1);
 	return (window_pane_is_visible(wp));
@@ -861,7 +863,8 @@ window_panes_draw_screen(struct window_mode_entry *wme)
 	window_panes_get_border_cell(data, &border_gc);
 	window_panes_draw_borders(&ctx, w, root, &border_gc, osx, osy, sx, sy);
 	TAILQ_FOREACH_REVERSE(wp, &w->z_index, window_panes_zindex, zentry) {
-		if (!window_panes_pane_floating(wp))
+		if (!window_panes_pane_visible(wp) ||
+		    !window_panes_pane_floating(wp))
 			continue;
 		window_panes_clear_floating_area(&ctx, wp, osx, osy, sx, sy);
 		window_panes_draw_pane(data, &ctx, wp, root, osx, osy, sx, sy);

@@ -31,8 +31,6 @@
 
 static enum cmd_retval	cmd_join_pane_exec(struct cmd *, struct cmdq_item *);
 static enum cmd_retval	cmd_join_pane_mouse_update(struct cmdq_item *);
-static void		cmd_join_pane_mouse_move(struct client *,
-			    struct mouse_event *);
 
 const struct cmd_entry cmd_join_pane_entry = {
 	.name = "join-pane",
@@ -144,7 +142,8 @@ cmd_join_pane_place(struct cmdq_item *item, struct winlink *wl,
 			TAILQ_INSERT_TAIL(&w->z_index, wp, zentry);
 	} else if (strcmp(position, "forward") == 0) {
 		owp = TAILQ_PREV(wp, window_panes_zindex, zentry);
-		while (owp != NULL && owp->layout_cell == NULL)
+		while (owp != NULL &&
+		    (owp->layout_cell == NULL || owp->popup_owner != NULL))
 			owp = TAILQ_PREV(owp, window_panes_zindex, zentry);
 		if (owp != NULL) {
 			TAILQ_REMOVE(&w->z_index, wp, zentry);
@@ -152,7 +151,8 @@ cmd_join_pane_place(struct cmdq_item *item, struct winlink *wl,
 		}
 	} else if (strcmp(position, "backward") == 0) {
 		owp = TAILQ_NEXT(wp, zentry);
-		while (owp != NULL && owp->layout_cell == NULL)
+		while (owp != NULL &&
+		    (owp->layout_cell == NULL || owp->popup_owner != NULL))
 			owp = TAILQ_NEXT(owp, zentry);
 		if (owp != NULL && window_pane_is_floating(owp)) {
 			TAILQ_REMOVE(&w->z_index, wp, zentry);
@@ -160,7 +160,8 @@ cmd_join_pane_place(struct cmdq_item *item, struct winlink *wl,
 		}
 	} else if (strcmp(position, "forward-loop") == 0) {
 		owp = TAILQ_PREV(wp, window_panes_zindex, zentry);
-		while (owp != NULL && owp->layout_cell == NULL)
+		while (owp != NULL &&
+		    (owp->layout_cell == NULL || owp->popup_owner != NULL))
 			owp = TAILQ_PREV(owp, window_panes_zindex, zentry);
 		TAILQ_REMOVE(&w->z_index, wp, zentry);
 		if (owp != NULL)
@@ -177,7 +178,8 @@ cmd_join_pane_place(struct cmdq_item *item, struct winlink *wl,
 		}
 	} else if (strcmp(position, "backward-loop") == 0) {
 		owp = TAILQ_NEXT(wp, zentry);
-		while (owp != NULL && owp->layout_cell == NULL)
+		while (owp != NULL &&
+		    (owp->layout_cell == NULL || owp->popup_owner != NULL))
 			owp = TAILQ_NEXT(owp, zentry);
 		if (owp != NULL && window_pane_is_floating(owp)) {
 			TAILQ_REMOVE(&w->z_index, wp, zentry);
@@ -302,7 +304,7 @@ cmd_join_pane_mouse_update(struct cmdq_item *item)
 	return (CMD_RETURN_NORMAL);
 }
 
-static void
+void
 cmd_join_pane_mouse_move(struct client *c, struct mouse_event *m)
 {
 	struct winlink		*wl;
@@ -312,7 +314,7 @@ cmd_join_pane_mouse_move(struct client *c, struct mouse_event *m)
 	int			 y, ly, x, lx, oxoff, oyoff, osx, osy;
 
 	wp = cmd_mouse_pane(m, NULL, &wl);
-	if (wp == NULL) {
+	if (wp == NULL || (wp->popup_owner != NULL && wp->popup_owner != c)) {
 		c->tty.mouse_drag_update = NULL;
 		return;
 	}
@@ -339,6 +341,8 @@ cmd_join_pane_mouse_move(struct client *c, struct mouse_event *m)
 		lc->g.xoff += x - lx;
 		lc->g.yoff += y - ly;
 		layout_fix_panes(w, NULL);
+		if (wp->popup_owner != NULL)
+			return;
 
 		window_redraw_floating_pane(wp, oxoff, oyoff, osx, osy);
 		server_redraw_window_borders(w);
@@ -363,6 +367,8 @@ cmd_join_pane_zindex(struct cmdq_item *item, struct winlink *wl,
 
 	n = 0;
 	TAILQ_FOREACH(owp, &w->z_index, zentry) {
+		if (owp->popup_owner != NULL)
+			continue;
 		if (!window_pane_is_floating_with_hidden(owp))
 			break;
 		if (owp->layout_cell == NULL)
@@ -474,7 +480,8 @@ cmd_join_pane_exec(struct cmd *self, struct cmdq_item *item)
 	src_wp = source->wp;
 	src_w = src_wl->window;
 
-	if (src_wp == src_w->modal || dst_wp == dst_w->modal) {
+	if (src_wp == src_w->modal || dst_wp == dst_w->modal ||
+	    src_wp->popup_owner != NULL || dst_wp->popup_owner != NULL) {
 		cmdq_error(item, "pane is modal");
 		return (CMD_RETURN_ERROR);
 	}

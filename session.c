@@ -504,6 +504,7 @@ int
 session_set_current(struct session *s, struct winlink *wl)
 {
 	struct winlink	*old = s->curw;
+	struct client	*c;
 
 	if (wl == NULL)
 		return (-1);
@@ -513,6 +514,10 @@ session_set_current(struct session *s, struct winlink *wl)
 	winlink_stack_remove(&s->lastw, wl);
 	winlink_stack_push(&s->lastw, s->curw);
 	s->curw = wl;
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == s)
+			server_client_check_popup(c);
+	}
 	if (options_get_number(global_options, "focus-events")) {
 		if (old != NULL)
 			window_update_focus(old->window);
@@ -686,6 +691,7 @@ session_group_synchronize1(struct session *target, struct session *s)
 	struct winlinks		 old_windows, *ww;
 	struct winlink_stack	 old_lastw;
 	struct winlink		*wl, *wl2;
+	struct client		*c;
 
 	/* Don't do anything if the session is empty (it'll be destroyed). */
 	ww = &target->windows;
@@ -718,6 +724,10 @@ session_group_synchronize1(struct session *target, struct session *s)
 		s->curw = winlink_find_by_index(&s->windows, target->curw->idx);
 	if (s->curw == NULL)
 		s->curw = RB_MIN(winlinks, &s->windows);
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == s)
+			server_client_check_popup(c);
+	}
 
 	/* Fix up the last window stack. */
 	memcpy(&old_lastw, &s->lastw, sizeof old_lastw);

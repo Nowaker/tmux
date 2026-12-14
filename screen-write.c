@@ -112,7 +112,7 @@ screen_write_set_cursor(struct screen_write_ctx *ctx, int cx, int cy)
 		s->cy = cy;
 	}
 
-	if (wp == NULL)
+	if (wp == NULL || wp->popup_owner != NULL)
 		return;
 	w = wp->window;
 
@@ -131,6 +131,10 @@ screen_write_redraw_cb(const struct tty_ctx *ttyctx, u_int py, u_int ny)
 
 	if (wp == NULL)
 		return;
+	if (wp->popup_owner != NULL) {
+		server_redraw_client(wp->popup_owner);
+		return;
+	}
 
 	x0 = wp->xoff;
 	y0 = wp->yoff + (int)py;
@@ -149,7 +153,10 @@ static int
 screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
 {
 	struct window_pane	*wp = ttyctx->arg;
+	struct window_pane	*popup;
 
+	if (wp->popup_owner != NULL && !window_pane_visible_to_client(wp, c))
+		return (0);
 	if (ttyctx->flags & TTY_CTX_INVISIBLE_PANES) {
 		if (session_has(c->session, wp->window))
 			return (1);
@@ -163,6 +170,13 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
 
 	if (wp->flags & (PANE_REDRAW|PANE_DROP))
 		return (-1);
+	/* The owner's scene must compose this write under the popup. */
+	popup = server_client_get_modal(c);
+	if (popup != NULL && popup->popup_owner != NULL && popup != wp &&
+	    window_pane_floating_overlaps(popup, wp)) {
+		server_redraw_client(c);
+		return (0);
+	}
 	if (c->flags & CLIENT_REDRAWWINDOW) {
 		/*
 		 * Redraw is already deferred to redraw the window - redraw this
@@ -223,10 +237,13 @@ screen_write_pane_is_obscured(struct screen_write_ctx *ctx)
 		return (1);
 	}
 
-	while ((wp = TAILQ_PREV(wp, window_panes, zentry)) != NULL) {
-		if (window_pane_floating_overlaps(wp, ctx->wp)) {
-			ctx->flags |= SCREEN_WRITE_OBSCURED;
-			return (1);
+	if (wp->popup_owner == NULL) {
+		while ((wp = TAILQ_PREV(wp, window_panes, zentry)) != NULL) {
+			if (wp->popup_owner == NULL &&
+			    window_pane_floating_overlaps(wp, ctx->wp)) {
+				ctx->flags |= SCREEN_WRITE_OBSCURED;
+				return (1);
+			}
 		}
 	}
 	return (0);

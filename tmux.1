@@ -7440,6 +7440,8 @@ The following variables are available, where appropriate:
 .It Li "client_last_session" Ta "" Ta "Name of the client's last session"
 .It Li "client_name" Ta "" Ta "Name of client"
 .It Li "client_pid" Ta "" Ta "PID of client process"
+.It Li "client_popup_pane" Ta "" Ta "ID of the client's current private popup pane, or empty if none or if there is no client"
+.It Li "client_popup_supported" Ta "" Ta "1 if the server supports client-owned popups, even without a client"
 .It Li "client_prefix" Ta "" Ta "1 if prefix key has been pressed"
 .It Li "client_readonly" Ta "" Ta "1 if client is read-only"
 .It Li "client_session" Ta "" Ta "Name of the client's session"
@@ -7684,7 +7686,7 @@ The following variables are available, where appropriate:
 .It Li "window_manual_height" Ta "" Ta "Manual height of window, if set"
 .It Li "window_manual_width" Ta "" Ta "Manual width of window, if set"
 .It Li "window_marked_flag" Ta "" Ta "1 if window contains the marked pane"
-.It Li "window_modal_pane" Ta "" Ta "Modal pane in window, if any"
+.It Li "window_modal_pane" Ta "" Ta "ID of the window's shared modal pane, if any"
 .It Li "window_name" Ta "#W" Ta "Name of window"
 .It Li "window_offset_x" Ta "" Ta "X offset into window if larger than client"
 .It Li "window_offset_y" Ta "" Ta "Y offset into window if larger than client"
@@ -8433,6 +8435,46 @@ The following keys are available in menus:
 .It Li "Down" Ta "Select next item"
 .It Li "q" Ta "Exit menu"
 .El
+.Tg popup
+.It Xo Ic display\-popup
+.Op Fl BCEk
+.Op Fl b Ar border\-lines
+.Op Fl c Ar target\-client
+.Op Fl d Ar start\-directory
+.Op Fl e Ar environment
+.Op Fl h Ar height
+.Op Fl s Ar style
+.Op Fl S Ar border\-style
+.Op Fl t Ar target\-pane
+.Op Fl T Ar title
+.Op Fl w Ar width
+.Op Fl x Ar position
+.Op Fl y Ar position
+.Op Ar shell\-command Op Ar argument ...
+.Xc
+.D1 Pq alias: Ic popup
+Display a floating popup pane in the current window of the target client.
+The client is selected with
+.Fl c ,
+or resolved as described in
+.Sx COMMANDS .
+Only that client sees the popup and receives keyboard and mouse input for it.
+.Pp
+When opening a popup,
+.Fl t
+specifies the target pane, not the client.
+If the pane is not in the target client's current window, the command fails.
+If
+.Fl c
+is given without
+.Fl t ,
+the active pane in that client's current window is used.
+.Pp
+.Fl C
+closes only the target client's popup, even if a valid
+.Fl t
+target is in a different window.
+It does not close a shared modal pane or another client's popup.
 .Tg display
 .It Xo Ic display\-message
 .Op Fl aCIjlNpv

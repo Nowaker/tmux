@@ -986,8 +986,9 @@ tty_window_bigger(struct tty *tty)
 {
 	struct client	*c = tty->client;
 	struct window	*w = c->session->curw->window;
+	u_int		 lines = status_line_size(c);
 
-	return (tty->sx < w->sx || tty->sy - status_line_size(c) < w->sy);
+	return (tty->sx < w->sx || tty->sy <= lines || tty->sy - lines < w->sy);
 }
 
 /* What offset should this window be drawn at? */
@@ -1008,55 +1009,56 @@ tty_window_offset1(struct tty *tty, u_int *ox, u_int *oy, u_int *sx, u_int *sy)
 {
 	struct client		*c = tty->client;
 	struct window		*w = c->session->curw->window;
-	struct window_pane	*wp = w->active;
-	u_int			 cx, cy, lines;
+	struct window_pane	*wp = w->modal != NULL ? w->modal : w->active;
+	u_int			 height, lines;
+	int			 cx, cy;
 
+	/* The private popup uses this viewport; its cursor does not drive it. */
 	lines = status_line_size(c);
+	height = tty->sy > lines ? tty->sy - lines : 0;
 
-	if (tty->sx >= w->sx && tty->sy - lines >= w->sy) {
-		*ox = 0;
-		*oy = 0;
+	if (tty->sx >= w->sx && height >= w->sy) {
+		*ox = *oy = 0;
 		*sx = w->sx;
 		*sy = w->sy;
-
 		c->pan_window = NULL;
 		return (0);
 	}
 
 	*sx = tty->sx;
-	*sy = tty->sy - lines;
+	*sy = height;
 
 	if (c->pan_window == w) {
 		if (*sx >= w->sx)
 			c->pan_ox = 0;
-		else if (c->pan_ox + *sx > w->sx)
+		else if (c->pan_ox > w->sx - *sx)
 			c->pan_ox = w->sx - *sx;
 		*ox = c->pan_ox;
 		if (*sy >= w->sy)
 			c->pan_oy = 0;
-		else if (c->pan_oy + *sy > w->sy)
+		else if (c->pan_oy > w->sy - *sy)
 			c->pan_oy = w->sy - *sy;
 		*oy = c->pan_oy;
 		return (1);
 	}
 
-	if (~wp->screen->mode & MODE_CURSOR) {
+	if (wp == NULL || (~wp->screen->mode & MODE_CURSOR)) {
 		*ox = 0;
 		*oy = 0;
 	} else {
-		cx = wp->xoff + wp->screen->cx;
-		cy = wp->yoff + wp->screen->cy;
+		cx = wp->xoff + (int)wp->screen->cx;
+		cy = wp->yoff + (int)wp->screen->cy;
 
-		if (cx < *sx)
+		if (*sx >= w->sx || cx < (int)*sx)
 			*ox = 0;
-		else if (cx > w->sx - *sx)
+		else if (cx > (int)(w->sx - *sx))
 			*ox = w->sx - *sx;
 		else
 			*ox = cx - *sx / 2;
 
-		if (cy < *sy)
+		if (*sy == 0 || *sy >= w->sy || cy < (int)*sy)
 			*oy = 0;
-		else if (cy > w->sy - *sy)
+		else if (cy > (int)(w->sy - *sy))
 			*oy = w->sy - *sy;
 		else
 			*oy = cy - *sy + 1;
@@ -1084,7 +1086,8 @@ tty_update_window_offset(struct window *w)
 void
 tty_update_client_offset(struct client *c)
 {
-	u_int	ox, oy, sx, sy;
+	struct window_pane	*wp;
+	u_int			 ox, oy, sx, sy;
 
 	if (~c->flags & CLIENT_TERMINAL)
 		return;
@@ -1094,7 +1097,7 @@ tty_update_client_offset(struct client *c)
 	    oy == c->tty.ooy &&
 	    sx == c->tty.osx &&
 	    sy == c->tty.osy)
-		return;
+		goto popup;
 
 	log_debug ("%s: %s offset has changed (%u,%u %ux%u -> %u,%u %ux%u)",
 	    __func__, c->name, c->tty.oox, c->tty.ooy, c->tty.osx, c->tty.osy,
@@ -1104,8 +1107,11 @@ tty_update_client_offset(struct client *c)
 	c->tty.ooy = oy;
 	c->tty.osx = sx;
 	c->tty.osy = sy;
-
 	c->flags |= (CLIENT_REDRAWWINDOW|CLIENT_REDRAWSTATUS);
+
+popup:
+	if ((wp = server_client_get_popup(c)) != NULL)
+		layout_fix_popup(wp);
 }
 
 /*
@@ -1525,6 +1531,8 @@ tty_draw_images(struct client *c, struct window_pane *wp)
 	struct image	*im;
 	struct tty_ctx	 ttyctx;
 
+	if (!window_pane_visible_to_client(wp, c))
+		return;
 	TAILQ_FOREACH(im, &wp->screen->images, entry) {
 		memset(&ttyctx, 0, sizeof ttyctx);
 
@@ -2069,12 +2077,96 @@ tty_cmd_rawstring(struct tty *tty, const struct tty_ctx *ctx)
 }
 
 #ifdef ENABLE_IMAGES
+/* The popup's occlusion bounds, in terminal cells (including top status). */
+static void
+tty_image_popup_bounds(struct layout_geometry *g, struct window_pane *wp,
+    const struct tty_ctx *ctx)
+{
+	int	border, sb;
+
+	border = window_pane_get_pane_lines(wp) != PANE_LINES_NONE;
+	g->xoff = wp->xoff - border - (int)ctx->wox;
+	g->yoff = wp->yoff - border - (int)ctx->woy + ctx->yoff - ctx->ryoff;
+	g->sx = wp->sx + 2 * border;
+	g->sy = wp->sy + 2 * border;
+	if (window_pane_scrollbar_reserve(wp)) {
+		sb = wp->scrollbar_style.width + wp->scrollbar_style.pad;
+		if (sb > 0) {
+			if (wp->window->sb_pos == PANE_SCROLLBARS_LEFT)
+				g->xoff -= sb;
+			g->sx += sb;
+		}
+	}
+}
+
+static int
+tty_image_overlaps(const struct layout_geometry *g, int x, int y, int sx,
+    int sy)
+{
+	return (g != NULL && x < g->xoff + (int)g->sx && x + sx > g->xoff &&
+	    y < g->yoff + (int)g->sy && y + sy > g->yoff);
+}
+
+static void
+tty_draw_image_text(struct tty *tty, const struct tty_ctx *ctx,
+    const struct layout_geometry *popup)
+{
+	const char	*line = ctx->image->fallback, *end;
+	int		 pane_x = ctx->xoff - (int)ctx->wox;
+	int		 pane_y = ctx->yoff - (int)ctx->woy;
+	int		 status = ctx->yoff - ctx->ryoff;
+	int		 x = pane_x + (int)ctx->ocx, y = pane_y + (int)ctx->ocy;
+	int		 xmax = pane_x + (int)ctx->sx, ymax = pane_y + (int)ctx->sy;
+	int		 left, right, next;
+
+	if (xmax > (int)ctx->wsx)
+		xmax = ctx->wsx;
+	if (ymax > status + (int)ctx->wsy)
+		ymax = status + (int)ctx->wsy;
+	if (xmax > (int)tty->sx)
+		xmax = tty->sx;
+	if (ymax > (int)tty->sy)
+		ymax = tty->sy;
+
+	/* Position each row separately: the label can be wider than the image. */
+	tty_region_off(tty);
+	tty_margin_off(tty);
+	tty->flags |= TTY_NOBLOCK;
+	for (; y < ymax && (end = strchr(line, '\r')) != NULL;
+	    y++, line = end + 2) {
+		if (y < status)
+			continue;
+		left = x > 0 ? x : 0;
+		right = x + (end - line);
+		if (right > xmax)
+			right = xmax;
+		if (left >= right)
+			continue;
+		if (tty_image_overlaps(popup, left, y, right - left, 1)) {
+			if (left < popup->xoff) {
+				tty_cursor(tty, left, y);
+				tty_putn(tty, line + (left - x), popup->xoff - left,
+				    popup->xoff - left);
+			}
+			next = popup->xoff + (int)popup->sx;
+			if (next > left)
+				left = next;
+		}
+		if (left < right) {
+			tty_cursor(tty, left, y);
+			tty_putn(tty, line + (left - x), right - left, right - left);
+		}
+	}
+}
+
 void
 tty_cmd_sixelimage(struct tty *tty, const struct tty_ctx *ctx)
 {
 	struct image		*im = ctx->image;
 	struct sixel_image	*si = im->data;
-	struct sixel_image	*new;
+	struct sixel_image	*new = NULL;
+	struct window_pane	*popup = server_client_get_popup(tty->client);
+	struct layout_geometry	 bounds, *clip = NULL;
 	char			*data;
 	size_t			 size;
 	u_int			 cx = ctx->ocx, cy = ctx->ocy, sx, sy;
@@ -2086,10 +2178,22 @@ tty_cmd_sixelimage(struct tty *tty, const struct tty_ctx *ctx)
 		fallback = 1;
 	if (tty->xpixel == 0 || tty->ypixel == 0)
 		fallback = 1;
+	if (popup != NULL) {
+		if (im->s != &popup->base && im->s != popup->screen) {
+			tty_image_popup_bounds(&bounds, popup, ctx);
+			clip = &bounds;
+		}
+		if (fallback) {
+			tty_draw_image_text(tty, ctx, clip);
+			return;
+		}
+	}
 
 	sixel_size_in_cells(si, &sx, &sy);
 	log_debug("%s: image is %ux%u", __func__, sx, sy);
 	if (!tty_clamp_area(tty, ctx, cx, cy, sx, sy, &i, &j, &x, &y, &rx, &ry))
+		return;
+	if (tty_image_overlaps(clip, x, y, rx, ry))
 		return;
 	log_debug("%s: clamping to %u,%u-%u,%u", __func__, i, j, rx, ry);
 
@@ -3069,17 +3173,19 @@ tty_default_colours(struct grid_cell *gc, struct window_pane *wp, u_int *dim)
 		tty_style_changed (wp);
 
 	memcpy(gc, &grid_default_cell, sizeof *gc);
-	if (wp == wp->window->active && wp->cached_active_gc.fg != 8)
+	if ((wp == wp->window->active || wp->popup_owner != NULL) &&
+	    wp->cached_active_gc.fg != 8)
 		gc->fg = wp->cached_active_gc.fg;
 	else
 		gc->fg = wp->cached_gc.fg;
-	if (wp == wp->window->active && wp->cached_active_gc.bg != 8)
+	if ((wp == wp->window->active || wp->popup_owner != NULL) &&
+	    wp->cached_active_gc.bg != 8)
 		gc->bg = wp->cached_active_gc.bg;
 	else
 		gc->bg = wp->cached_gc.bg;
 
 	if (dim != NULL) {
-		if (wp == wp->window->active)
+	if (wp == wp->window->active || wp->popup_owner != NULL)
 			*dim = wp->cached_active_dim;
 		else
 			*dim = wp->cached_dim;

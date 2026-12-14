@@ -367,6 +367,13 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			layout_init(w, new_wp);
 		} else {
 			new_wp = window_add_pane(w, sc->wp0, hlimit, sc->flags);
+			if (sc->flags & SPAWN_POPUP) {
+				new_wp->popup_owner = sc->tc;
+				sc->tc->popup = new_wp;
+				server_client_reset_drag(sc->tc);
+				options_set_number(new_wp->options,
+				    "pane-border-lines", sc->popup_lines);
+			}
 			if (sc->flags & SPAWN_ZOOM)
 				layout_assign_pane(sc->lc, new_wp, 1);
 			else
@@ -381,7 +388,7 @@ spawn_pane(struct spawn_context *sc, char **cause)
 		 * If window currently zoomed, window_set_active_pane calls
 		 * window_unzoom which it copies back the saved_layout_cell.
 		 */
-		if (w->flags & WINDOW_ZOOMED)
+		if ((w->flags & WINDOW_ZOOMED) && (~sc->flags & SPAWN_POPUP))
 			new_wp->saved_layout_cell = new_wp->layout_cell;
 	}
 
@@ -599,9 +606,10 @@ complete:
 	sigprocmask(SIG_SETMASK, &oldset, NULL);
 	window_pane_set_event(new_wp);
 	environ_free(child);
-	spawn_fire_pane_created(sc, new_wp);
+	if (~sc->flags & SPAWN_POPUP)
+		spawn_fire_pane_created(sc, new_wp);
 
-	if (sc->flags & SPAWN_RESPAWN)
+	if (sc->flags & (SPAWN_RESPAWN|SPAWN_POPUP))
 		return (new_wp);
 	if (sc->flags & SPAWN_MODAL) {
 		w->modal_last = w->active;
