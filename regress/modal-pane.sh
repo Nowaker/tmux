@@ -409,8 +409,9 @@ shared_panes=$(check_ok list-panes -t modal:0 -F '#{pane_id}') || exit 1
 find_popup()
 {
 	ids=$(check_ok list-panes -t modal:0 -F '#{pane_id}') || return 1
-	printf '%s\n' "$ids" | awk -v shared="$shared_panes" '
-	    BEGIN { n = split(shared, ids, "\n"); for (i = 1; i <= n; i++) known[ids[i]] = 1 }
+	printf '%s\n\n%s\n' "$shared_panes" "$ids" | awk '
+	    /^$/ { current = 1; next }
+	    !current { known[$0] = 1; next }
 	    !($0 in known)'
 }
 
