@@ -1756,6 +1756,8 @@ RB_HEAD(sessions, session);
 struct mouse_event {
 	int		valid;
 	int		ignore;
+	/* Part of a drag a pane owns: positions are clamped to it. */
+	int		owned;
 
 	key_code	key;
 
@@ -1780,6 +1782,10 @@ struct mouse_event {
 	u_int		sgr_type;
 	u_int		sgr_b;
 };
+
+/* Values of tty mouse_drag_owner other than a pane ID. */
+#define MOUSE_DRAG_OWNER_NONE -1
+#define MOUSE_DRAG_OWNER_GONE -2
 
 /* Key event. */
 struct key_event {
@@ -1904,6 +1910,7 @@ struct tty {
 	u_int		 mouse_last_b;
 	int		 mouse_drag_flag;
 	int		 mouse_drag_status;
+	int		 mouse_drag_owner;
 	int		 mouse_popup_drag;
 	u_int		 mouse_drag_x;
 	u_int		 mouse_drag_y;

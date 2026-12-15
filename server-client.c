@@ -391,6 +391,7 @@ server_client_reset_drag(struct client *c)
 	c->tty.mouse_drag_release = NULL;
 	c->tty.mouse_drag_flag = 0;
 	c->tty.mouse_drag_status = 0;
+	c->tty.mouse_drag_owner = MOUSE_DRAG_OWNER_NONE;
 	c->tty.mouse_popup_drag = 0;
 	c->tty.mouse_scrolling_flag = 0;
 	c->tty.mouse_slider_mpos = -1;
@@ -824,6 +825,31 @@ server_client_check_mouse_in_pane(struct client *c, struct window_pane *wp,
 	return (KEYC_MOUSE_LOCATION_NOWHERE);
 }
 
+/*
+ * Move an owned drag event's pointer to the nearest cell of the drawable
+ * viewport, as client coordinates, so the pane that owns the drag sees a
+ * position it shows: the first pane row from a status line above it, the
+ * last visible row from one below it, never a row panned out of view.
+ */
+static void
+server_client_owned_position(struct mouse_event *m, u_int sx, u_int sy)
+{
+	u_int	x = m->x, y = m->y;
+
+	if (m->statusat == 0)
+		y = (y < m->statuslines) ? 0 : y - m->statuslines;
+	else if (m->statusat > 0 && y >= (u_int)m->statusat)
+		y = m->statusat - 1;
+	if (sx != 0 && x >= sx)
+		x = sx - 1;
+	if (sy != 0 && y >= sy)
+		y = sy - 1;
+	if (m->statusat == 0)
+		y += m->statuslines;
+	m->x = x;
+	m->y = y;
+}
+
 /* Check for mouse keys. */
 static key_code
 server_client_check_mouse(struct client *c, struct key_event *event)
@@ -834,10 +860,10 @@ server_client_check_mouse(struct client *c, struct key_event *event)
 	struct winlink			*fwl;
 	struct window_pane		*wp, *fwp, *lwp = NULL;
 	struct window_pane		*modal = server_client_get_modal(c);
-	u_int				 x, y, sx, sy, px, py, n, sl_mpos = 0;
+	u_int				 x, y, sx = 0, sy = 0, px, py, n, sl_mpos = 0;
 	u_int				 b, bn;
 	int				 ignore = 0;
-	int				 modal_drag = 0;
+	int				 modal_drag = 0, starting;
 	key_code			 key;
 	struct timeval			 tv;
 	struct style_range		*sr;
@@ -937,10 +963,48 @@ have_event:
 	m->wp = -1;
 	m->ignore = ignore;
 
+	/*
+	 * A drag that started inside a pane belongs to that pane until it
+	 * ends. Its updates and the event that ends it go to the pane wherever
+	 * the pointer is - a border, another pane, the status line - with
+	 * positions clamped to the pane's edges, so the release that copies a
+	 * selection or ends an application's drag is never lost.
+	 */
+	m->owned = (modal == NULL && lwp != NULL &&
+	    c->tty.mouse_drag_flag != 0 &&
+	    c->tty.mouse_drag_owner == (int)lwp->id &&
+	    (type == KEYC_TYPE_MOUSEDRAG || type == KEYC_TYPE_MOUSEUP));
+
+	/*
+	 * The pane that owned this drag has gone. Swallow the rest of the
+	 * gesture rather than hand its updates and release to whatever pane is
+	 * under the pointer now.
+	 */
+	if (c->tty.mouse_drag_flag != 0 &&
+	    c->tty.mouse_drag_owner == MOUSE_DRAG_OWNER_GONE) {
+		if (type == KEYC_TYPE_MOUSEDRAG)
+			return (KEYC_UNKNOWN);
+		if (type != KEYC_TYPE_WHEELUP && type != KEYC_TYPE_WHEELDOWN &&
+		    type != KEYC_TYPE_DOUBLECLICK &&
+		    type != KEYC_TYPE_TRIPLECLICK) {
+			log_debug("%s drag owner gone, ending drag", c->name);
+			server_client_reset_drag(c);
+			c->flags &= ~(CLIENT_DOUBLECLICK|CLIENT_TRIPLECLICK);
+			return (KEYC_UNKNOWN);
+		}
+	}
+
 	/* Is this on the status line? */
 	m->statusat = status_at_line(c);
 	m->statuslines = status_line_size(c);
-	if (m->statusat != -1 &&
+	if (m->owned) {
+		tty_window_offset(&c->tty, &m->ox, &m->oy, &sx, &sy);
+		server_client_owned_position(m, sx, sy);
+		x = m->x;
+		y = m->y;
+	}
+	if (!m->owned &&
+	    m->statusat != -1 &&
 	    y >= (u_int)m->statusat &&
 	    y < m->statusat + m->statuslines) {
 		if (type == KEYC_TYPE_MOUSEUP && modal != NULL &&
@@ -1081,7 +1145,8 @@ have_event:
 
 		if (modal_drag) {
 			/* Keep the drag with the modal pane. */
-		} else if (type == KEYC_TYPE_MOUSEDRAG && lwp != NULL) {
+		} else if (m->owned ||
+		    (type == KEYC_TYPE_MOUSEDRAG && lwp != NULL)) {
 			/* Use pane from last mouse event. */
 			wp = lwp;
 		} else {
@@ -1093,7 +1158,9 @@ have_event:
 			m->w = w->id;
 			log_debug("mouse %u,%u on empty area", x, y);
 		} else {
-			if (!modal_drag) {
+			if (m->owned)
+				loc = KEYC_MOUSE_LOCATION_PANE;
+			else if (!modal_drag) {
 				loc = server_client_check_mouse_in_pane(c, wp, px,
 				    py, &sl_mpos);
 			}
@@ -1170,6 +1237,7 @@ have_event:
 		 */
 		type = KEYC_TYPE_MOUSEDRAGEND;
 		c->tty.mouse_drag_flag = 0;
+		c->tty.mouse_drag_owner = MOUSE_DRAG_OWNER_NONE;
 		c->tty.mouse_slider_mpos = -1;
 		c->tty.mouse_last_pane = -1;
 	}
@@ -1196,7 +1264,8 @@ have_event:
 		 * the scrollbar, store the relative position in the slider
 		 * where the user grabbed.
 		 */
-		if (c->tty.mouse_drag_flag == 0) {
+		starting = (c->tty.mouse_drag_flag == 0);
+		if (starting) {
 			if (c->tty.mouse_drag_status) {
 				c->tty.mouse_drag_x = x;
 				c->tty.mouse_drag_y = y;
@@ -1204,6 +1273,11 @@ have_event:
 				c->tty.mouse_drag_x = px;
 				c->tty.mouse_drag_y = py;
 			}
+			if (!c->tty.mouse_drag_status && modal == NULL &&
+			    wp != NULL && loc == KEYC_MOUSE_LOCATION_PANE)
+				c->tty.mouse_drag_owner = wp->id;
+			else
+				c->tty.mouse_drag_owner = MOUSE_DRAG_OWNER_NONE;
 		}
 		c->tty.mouse_drag_flag = MOUSE_BUTTONS(b) + 1;
 
@@ -1212,6 +1286,17 @@ have_event:
 			lwp = wp = window_get_active_at(w, c, px, py);
 			if (wp != NULL)
 				c->tty.mouse_last_pane = wp->id;
+		}
+
+		/*
+		 * The event starting a drag is classified at the press, but it
+		 * also carries the first motion, which may already be past the
+		 * pane's edge. The owner gets that motion clamped too.
+		 */
+		if (starting && lwp != NULL &&
+		    c->tty.mouse_drag_owner == (int)lwp->id) {
+			m->owned = 1;
+			server_client_owned_position(m, sx, sy);
 		}
 
 		/* Change scrollbar position if needed. */
@@ -3346,6 +3431,18 @@ server_client_remove_pane(struct window_pane *wp)
 	struct client			*c;
 
 	TAILQ_FOREACH(c, &clients, entry) {
+		/*
+		 * A drag still aimed at its owner ends with it. One handed to
+		 * another pane, as new-pane -M does, carries on unowned.
+		 */
+		if (c->tty.mouse_drag_flag != 0 &&
+		    c->tty.mouse_drag_owner == (int)wp->id) {
+			if (c->tty.mouse_last_pane == (int)wp->id) {
+				c->tty.mouse_drag_owner = MOUSE_DRAG_OWNER_GONE;
+				c->tty.mouse_drag_release = NULL;
+			} else
+				c->tty.mouse_drag_owner = MOUSE_DRAG_OWNER_NONE;
+		}
 		if (c->tty.mouse_last_pane == (int)wp->id) {
 			c->tty.mouse_last_pane = -1;
 			c->tty.mouse_drag_update = NULL;

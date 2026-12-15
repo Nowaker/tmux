@@ -7594,13 +7594,37 @@ window_copy_start_drag(struct client *c, struct mouse_event *m)
 	window_copy_drag_update(c, m);
 }
 
+/*
+ * Move the cursor and selection to the mouse. Returns -1 when the mouse is
+ * not over the pane, otherwise whether an edge row may scroll the view.
+ */
+static int
+window_copy_drag_to(struct window_mode_entry *wme, struct mouse_event *m,
+    u_int *yp)
+{
+	struct window_copy_mode_data	*data = wme->data;
+	u_int				 x, y, old_cx, old_cy;
+
+	if (cmd_mouse_at(wme->wp, m, &x, &y, 0) != 0)
+		return (-1);
+	x = window_copy_cursor_unoffset(wme, x, screen_size_x(&data->screen));
+	old_cx = data->cx;
+	old_cy = data->cy;
+
+	window_copy_update_cursor(wme, x, y);
+	if (window_copy_update_selection(wme, 1, 0))
+		window_copy_redraw_selection(wme, old_cy);
+	*yp = y;
+	return (old_cy != data->cy || old_cx == data->cx);
+}
+
 static void
 window_copy_drag_update(struct client *c, struct mouse_event *m)
 {
 	struct window_pane		*wp;
 	struct window_mode_entry	*wme;
 	struct window_copy_mode_data	*data;
-	u_int				 x, y, old_cx, old_cy;
+	u_int				 y;
 	struct timeval			 tv = {
 		.tv_usec = WINDOW_COPY_DRAG_REPEAT_TIME
 	};
@@ -7620,16 +7644,7 @@ window_copy_drag_update(struct client *c, struct mouse_event *m)
 	data = wme->data;
 	evtimer_del(&data->dragtimer);
 
-	if (cmd_mouse_at(wp, m, &x, &y, 0) != 0)
-		return;
-	x = window_copy_cursor_unoffset(wme, x, screen_size_x(&data->screen));
-	old_cx = data->cx;
-	old_cy = data->cy;
-
-	window_copy_update_cursor(wme, x, y);
-	if (window_copy_update_selection(wme, 1, 0))
-		window_copy_redraw_selection(wme, old_cy);
-	if (old_cy != data->cy || old_cx == data->cx) {
+	if (window_copy_drag_to(wme, m, &y) == 1) {
 		if (y == 0) {
 			evtimer_add(&data->dragtimer, &tv);
 			window_copy_cursor_up(wme, 1);
@@ -7646,6 +7661,7 @@ window_copy_drag_release(struct client *c, struct mouse_event *m)
 	struct window_pane		*wp;
 	struct window_mode_entry	*wme;
 	struct window_copy_mode_data	*data;
+	u_int				 y;
 
 	if (c == NULL)
 		return;
@@ -7662,6 +7678,10 @@ window_copy_drag_release(struct client *c, struct mouse_event *m)
 	data = wme->data;
 	if (window_copy_line_numbers_active(wme))
 		window_copy_drag_update(c, m);
+	else if (m->owned) {
+		/* A release past the edge ends where its pane ends. */
+		window_copy_drag_to(wme, m, &y);
+	}
 	data->cursordrag = CURSORDRAG_NONE;
 	evtimer_del(&data->dragtimer);
 }

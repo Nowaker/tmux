@@ -786,6 +786,17 @@ cmd_mouse_at(struct window_pane *wp, struct mouse_event *m, u_int *xp,
 	if (m->statusat == 0 && y >= m->statuslines)
 		y -= m->statuslines;
 
+	if (m->owned) {
+		if ((int)x < wp->xoff)
+			x = wp->xoff;
+		else if ((int)x >= wp->xoff + (int)wp->sx)
+			x = wp->xoff + wp->sx - 1;
+		if ((int)y < wp->yoff)
+			y = wp->yoff;
+		else if ((int)y >= wp->yoff + (int)wp->sy)
+			y = wp->yoff + wp->sy - 1;
+	}
+
 	if ((int)x < wp->xoff || (int)x >= wp->xoff + (int)wp->sx)
 		return (-1);
 	if ((int)y < wp->yoff || (int)y >= wp->yoff + (int)wp->sy)

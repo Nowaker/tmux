@@ -114,6 +114,7 @@ tty_init(struct tty *tty, struct client *c)
 	tty->ccolour = -1;
 	tty->fg = tty->bg = -1;
 	tty->mouse_last_pane = -1;
+	tty->mouse_drag_owner = MOUSE_DRAG_OWNER_NONE;
 
 	if (tcgetattr(c->fd, &tty->tio) != 0)
 		return (-1);
