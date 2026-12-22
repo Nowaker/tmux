@@ -107,6 +107,7 @@ dist_tmux_SOURCES = \
 	cmd-find-window.c \
 	cmd-find.c \
 	cmd-if-shell.c \
+	cmd-input-coverage.c \
 	cmd-join-pane.c \
 	cmd-kill-pane.c \
 	cmd-kill-server.c \
@@ -191,6 +192,7 @@ dist_tmux_SOURCES = \
 	names.c \
 	options-table.c \
 	options.c \
+	pane-input.c \
 	paste.c \
 	proc.c \
 	prompt-history.c \

@@ -1284,6 +1284,49 @@ struct window_pane_offset {
 	size_t	used;
 };
 
+/*
+ * Pane input provenance (docs/input-provenance.md). A provenance is the serial
+ * of a client terminal event, or 0 for untrusted input.
+ */
+#define INPUT_PROVENANCE_VERSION 1
+#define INPUT_RECORDS 1024
+#define INPUT_BARRIER_BYTES 65536
+#define INPUT_BARRIER_MS 1000
+#define INPUT_NOTICE 0x1
+
+/* A run of input bytes of one class. */
+struct input_record {
+	uint64_t	 start;
+	uint64_t	 length;
+	int		 trusted;
+};
+
+/* A write held by a barrier. */
+struct input_held {
+	uint64_t	 provenance;
+	int		 flags;
+	size_t		 size;
+};
+
+/* Input accounting for one pane. */
+struct window_pane_input {
+	uint64_t		 epoch;
+	uint64_t		 cursor;
+	uint64_t		 count;
+	uint64_t		 ms;
+	uint64_t		 last_event;
+
+	struct input_record	*records;
+	uint64_t		 first;
+	uint64_t		 next;
+
+	int			 barrier;
+	struct event		 barrier_timer;
+	struct evbuffer		*held;
+	struct input_held	*held_list;
+	u_int			 held_count;
+};
+
 /* Queued pane resize. */
 struct window_pane_resize {
 	u_int				sx;
@@ -1427,6 +1470,7 @@ struct window_pane {
 
 	int		 fd;
 	struct bufferevent *event;
+	struct window_pane_input input;
 
 	struct window_pane_offset offset;
 	size_t		 base_offset;
@@ -1790,6 +1834,14 @@ struct key_event {
 
 	char			*buf;
 	size_t			 len;
+
+	uint64_t		 provenance;
+};
+
+/* Classified bytes in a client's input buffer. */
+struct tty_input_span {
+	size_t			 size;
+	int			 trusted;
 };
 
 /* Terminal definition. */
@@ -1917,6 +1969,15 @@ struct tty {
 
 	struct event	 key_timer;
 	struct tty_key	*key_tree;
+
+	struct tty_input_span *in_spans;
+	u_int		 in_nspans;
+	uint64_t	 paste_provenance;
+
+	u_int		 nested_pane;
+	int		 nested_aligned;
+	uint64_t	 nested_epoch;
+	uint64_t	 nested_offset;
 };
 
 /* Terminal command context. */
@@ -2325,6 +2386,7 @@ struct client {
 	struct event		 exit_timer;
 	u_int			 click_button;
 	struct mouse_event	 click_event;
+	uint64_t		 click_provenance;
 
 	struct status_line	 status;
 	struct event		 cycle_timer;
@@ -3114,6 +3176,8 @@ const struct utf8_data *tty_acs_rounded_borders(int);
 void		tty_keys_build(struct tty *);
 void		tty_keys_free(struct tty *);
 int		tty_keys_next(struct tty *);
+void		tty_keys_span(struct tty *, size_t, int);
+void		tty_keys_free_spans(struct tty *);
 int		tty_keys_colours(struct tty *, const char *, size_t, size_t *,
 		     int *, int *);
 
@@ -3510,7 +3574,7 @@ void	 input_parse_pane(struct window_pane *);
 void	 input_parse_buffer(struct window_pane *, const u_char *, size_t);
 void	 input_parse_screen(struct input_ctx *, struct screen *,
 	     screen_write_init_ctx_cb, void *, const u_char *, size_t);
-void	 input_reply_clipboard(struct bufferevent *, const char *, size_t,
+void	 input_reply_clipboard(struct window_pane *, const char *, size_t,
 	     const char *, char);
 void	 input_set_buffer_size(size_t);
 void	 input_request_reply(struct client *, enum input_request_type, void *);
@@ -3518,8 +3582,9 @@ void	 input_cancel_requests(struct client *);
 
 /* input-key.c */
 void	 input_key_build(void);
-int	 input_key_pane(struct window_pane *, key_code, struct mouse_event *);
-int	 input_key(struct screen *, struct bufferevent *, key_code);
+int	 input_key_pane(struct window_pane *, key_code, struct mouse_event *,
+	     uint64_t);
+int	 input_key(struct screen *, struct evbuffer *, key_code);
 int	 input_key_get_mouse(struct screen *, struct mouse_event *, u_int,
 	     u_int, const char **, size_t *);
 
@@ -3765,6 +3830,17 @@ int	 screen_alternate_off(struct screen *, struct grid_cell *, int);
 const char *screen_mode_to_string(int);
 const char *screen_print(struct screen *, int);
 
+/* pane-input.c */
+void		 window_pane_input_start(struct window_pane *);
+void		 window_pane_input_free(struct window_pane *);
+void		 window_pane_input_write(struct window_pane *, const void *,
+		     size_t, uint64_t, int);
+void		 window_pane_input_barrier(struct window_pane *);
+void		 window_pane_input_release(struct window_pane *);
+void		 window_pane_input_fence(struct window_pane *, char *,
+		     uint64_t *, size_t *);
+void		 window_pane_input_client_read(struct client *, size_t);
+
 /* window.c */
 extern struct windows windows;
 extern struct window_pane_tree all_window_panes;
@@ -3863,9 +3939,9 @@ void		 window_pane_reset_mode(struct window_pane *);
 void		 window_pane_reset_mode_all(struct window_pane *);
 int		 window_pane_key(struct window_pane *, struct client *,
 		     struct session *, struct winlink *, key_code,
-		     struct mouse_event *);
+		     struct mouse_event *, uint64_t);
 void		 window_pane_paste(struct window_pane *, key_code, char *,
-		     size_t);
+		     size_t, uint64_t);
 void		 window_pane_set_prompt(struct window_pane *, struct client *,
 		     struct cmd_find_state *, const char *, const char *,
 		     status_prompt_input_cb, prompt_free_cb, void *, int,

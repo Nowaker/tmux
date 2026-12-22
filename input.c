@@ -1203,9 +1203,9 @@ input_get(struct input_ctx *ictx, u_int validx, int minval, int defval)
 static void
 input_send_reply(struct input_ctx *ictx, const char *reply)
 {
-	if (ictx->event != NULL) {
+	if (ictx->wp != NULL && ictx->event != NULL) {
 		log_debug("%s: %s", __func__, reply);
-		bufferevent_write(ictx->event, reply, strlen(reply));
+		window_pane_input_write(ictx->wp, reply, strlen(reply), 0, 0);
 	}
 }
 
@@ -3384,7 +3384,7 @@ input_osc_133(struct input_ctx *ictx, const char *p)
 static void
 input_osc_52_reply(struct input_ctx *ictx, char clip)
 {
-	struct bufferevent	*ev = ictx->event;
+	struct window_pane	*wp = ictx->wp;
 	struct paste_buffer	*pb;
 	int			 state;
 	const char		*buf;
@@ -3398,9 +3398,9 @@ input_osc_52_reply(struct input_ctx *ictx, char clip)
 			return;
 		buf = paste_buffer_data(pb, &len);
 		if (ictx->input_end == INPUT_END_BEL)
-			input_reply_clipboard(ev, buf, len, "\007", clip);
+			input_reply_clipboard(wp, buf, len, "\007", clip);
 		else
-			input_reply_clipboard(ev, buf, len, "\033\\", clip);
+			input_reply_clipboard(wp, buf, len, "\033\\", clip);
 		return;
 	}
 	input_add_request(ictx, INPUT_REQUEST_CLIPBOARD, ictx->input_end);
@@ -3519,11 +3519,12 @@ input_osc_104(struct input_ctx *ictx, const char *p)
 
 /* Send a clipboard reply. */
 void
-input_reply_clipboard(struct bufferevent *bev, const char *buf, size_t len,
+input_reply_clipboard(struct window_pane *wp, const char *buf, size_t len,
     const char *end, char clip)
 {
-	char	*out = NULL;
-	int	 outlen = 0;
+	struct evbuffer	*reply;
+	char		*out = NULL;
+	int		 outlen = 0;
 
 	if (buf != NULL && len != 0) {
 		if (len >= ((size_t)INT_MAX * 3 / 4) - 1)
@@ -3536,13 +3537,19 @@ input_reply_clipboard(struct bufferevent *bev, const char *buf, size_t len,
 		}
 	}
 
-	bufferevent_write(bev, "\033]52;", 5);
+	reply = evbuffer_new();
+	if (reply == NULL)
+		fatalx("out of memory");
+	evbuffer_add(reply, "\033]52;", 5);
 	if (clip != 0)
-		bufferevent_write(bev, &clip, 1);
-	bufferevent_write(bev, ";", 1);
+		evbuffer_add(reply, &clip, 1);
+	evbuffer_add(reply, ";", 1);
 	if (outlen != 0)
-		bufferevent_write(bev, out, outlen);
-	bufferevent_write(bev, end, strlen(end));
+		evbuffer_add(reply, out, outlen);
+	evbuffer_add(reply, end, strlen(end));
+	window_pane_input_write(wp, EVBUFFER_DATA(reply), EVBUFFER_LENGTH(reply),
+	    0, 0);
+	evbuffer_free(reply);
 	free(out);
 }
 
@@ -3684,7 +3691,7 @@ static void
 input_request_clipboard_reply(struct input_request *ir, void *data)
 {
 	struct input_ctx			*ictx = ir->ictx;
-	struct bufferevent			*ev = ictx->event;
+	struct window_pane			*wp = ictx->wp;
 	struct input_request_clipboard_data	*cd = data;
 	int					 state;
 	char					*copy;
@@ -3699,9 +3706,9 @@ input_request_clipboard_reply(struct input_request *ir, void *data)
 	}
 
 	if (ir->idx == INPUT_END_BEL)
-		input_reply_clipboard(ev, cd->buf, cd->len, "\007", cd->clip);
+		input_reply_clipboard(wp, cd->buf, cd->len, "\007", cd->clip);
 	else
-		input_reply_clipboard(ev, cd->buf, cd->len, "\033\\", cd->clip);
+		input_reply_clipboard(wp, cd->buf, cd->len, "\033\\", cd->clip);
 }
 
 /* Handle a reply to a request. */

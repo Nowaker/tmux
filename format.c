@@ -2489,6 +2489,52 @@ format_cb_pane_index(struct format_tree *ft)
 	return (NULL);
 }
 
+/* Callback for event_trusted. */
+static void *
+format_cb_event_trusted(struct format_tree *ft)
+{
+	if (ft->item != NULL && cmdq_get_event(ft->item)->provenance != 0)
+		return (xstrdup("1"));
+	return (xstrdup("0"));
+}
+
+/* Callback for input_provenance_version. */
+static void *
+format_cb_input_provenance_version(__unused struct format_tree *ft)
+{
+	return (format_printf("%d", INPUT_PROVENANCE_VERSION));
+}
+
+/* Callback for pane_input_count. */
+static void *
+format_cb_pane_input_count(struct format_tree *ft)
+{
+	if (ft->wp != NULL)
+		return (format_printf("%llu",
+		    (unsigned long long)ft->wp->input.count));
+	return (NULL);
+}
+
+/* Callback for pane_input_epoch. */
+static void *
+format_cb_pane_input_epoch(struct format_tree *ft)
+{
+	if (ft->wp != NULL)
+		return (format_printf("%llu",
+		    (unsigned long long)ft->wp->input.epoch));
+	return (NULL);
+}
+
+/* Callback for pane_input_ms. */
+static void *
+format_cb_pane_input_ms(struct format_tree *ft)
+{
+	if (ft->wp != NULL)
+		return (format_printf("%llu",
+		    (unsigned long long)ft->wp->input.ms));
+	return (NULL);
+}
+
 /* Callback for pane_input_off. */
 static void *
 format_cb_pane_input_off(struct format_tree *ft)
@@ -3768,6 +3814,9 @@ static const struct format_table_entry format_table[] = {
 	{ "cursor_y", FORMAT_TABLE_STRING,
 	  format_cb_cursor_y
 	},
+	{ "event_trusted", FORMAT_TABLE_STRING,
+	  format_cb_event_trusted
+	},
 	{ "history_added", FORMAT_TABLE_STRING,
 	  format_cb_history_added
 	},
@@ -3797,6 +3846,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "image_support", FORMAT_TABLE_STRING,
 	  format_cb_image_support
+	},
+	{ "input_provenance_version", FORMAT_TABLE_STRING,
+	  format_cb_input_provenance_version
 	},
 	{ "insert_flag", FORMAT_TABLE_STRING,
 	  format_cb_insert_flag
@@ -3938,6 +3990,15 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "pane_index", FORMAT_TABLE_STRING,
 	  format_cb_pane_index
+	},
+	{ "pane_input_count", FORMAT_TABLE_STRING,
+	  format_cb_pane_input_count
+	},
+	{ "pane_input_epoch", FORMAT_TABLE_STRING,
+	  format_cb_pane_input_epoch
+	},
+	{ "pane_input_ms", FORMAT_TABLE_STRING,
+	  format_cb_pane_input_ms
 	},
 	{ "pane_input_off", FORMAT_TABLE_STRING,
 	  format_cb_pane_input_off

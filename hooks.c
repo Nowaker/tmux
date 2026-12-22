@@ -105,6 +105,7 @@ static void
 hooks_insert(struct cmdq_item *item, struct hooks_data *hd)
 {
 	struct cmd_find_state		 fs;
+	struct key_event		 event;
 	struct options			*oo;
 	struct cmdq_state		*state;
 	struct options_entry		*o;
@@ -148,8 +149,10 @@ hooks_insert(struct cmdq_item *item, struct hooks_data *hd)
 	if (item == NULL)
 		state = cmdq_new_state(&fs, NULL, CMDQ_STATE_NOHOOKS);
 	else {
-		state = cmdq_new_state(&fs, cmdq_get_event(item),
-		    CMDQ_STATE_NOHOOKS);
+		/* A hook is never a binding the terminal fired. */
+		memcpy(&event, cmdq_get_event(item), sizeof event);
+		event.provenance = 0;
+		state = cmdq_new_state(&fs, &event, CMDQ_STATE_NOHOOKS);
 	}
 	cmdq_add_formats(state, hd->formats);
 
