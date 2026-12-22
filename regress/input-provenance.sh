@@ -14,6 +14,7 @@ from __future__ import annotations
 import fcntl
 import os
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -27,9 +28,15 @@ tmux, old_tmux = sys.argv[1], sys.argv[2]
 label = "testProvenance%d" % os.getpid()
 server = [tmux, "-L" + label, "-f/dev/null"]
 scratch = tempfile.mkdtemp(prefix="tmux-provenance-")
+# tmux leaves its socket behind after kill-server; keep the sockets in a
+# short directory of our own (macOS caps socket paths near 104 bytes).
+sockets = tempfile.mkdtemp(prefix="tmux-prov-", dir="/tmp")
+os.environ["TMUX_TMPDIR"] = sockets
 terminals: dict[int, int] = {}
 output: dict[int, bytearray] = {}
 failures: list[str] = []
+# Bytes each reader received before its pane's current epoch began.
+base: dict[str, int] = {}
 query = b"\033[?996n"
 
 
@@ -93,7 +100,8 @@ def reader(name: str, modes: str = "") -> str:
 
 
 def received(name: str) -> int:
-    return os.path.getsize(os.path.join(scratch, name))
+    """Bytes the reader has received in its pane's current epoch."""
+    return os.path.getsize(os.path.join(scratch, name)) - base.get(name, 0)
 
 
 def pane(fmt: str, target: str) -> str:
@@ -131,7 +139,7 @@ def settled(target: str, name: str) -> None:
     wait_for("reader caught up with the cursor of " + target, done)
     header, records, gap = coverage(target)
     assert not gap, "unexpected gap"
-    position = 0
+    position = records[0][1] if records else header["cursor"]
     for _, start, length, _ in records:
         assert start == position, ("not contiguous", records)
         position += length
@@ -337,6 +345,8 @@ try:
         run("input-coverage", "-b", "-t", main)
         wait_for("barrier expires", lambda:
                  coverage(main)[0]["epoch"] != header["epoch"], seconds=3)
+        # Nothing was held, so the new epoch starts after every byte so far.
+        base["main"] = base.get("main", 0) + received("main")
     check("barrier holds writes and expires into a new epoch", barrier)
 
     def gap() -> None:
@@ -362,7 +372,7 @@ try:
         assert int(head[3]) == start + length, head
         settled(main, "main")
         with open(os.path.join(scratch, "main"), "rb") as written:
-            written.seek(start)
+            written.seek(base.get("main", 0) + start)
             assert written.read(length) == expected, "fence bytes"
         assert classes_since(main, start) == {"u"}, classes_since(main, start)
         second = run("input-coverage", "-f", "-t", main).splitlines()[0].split()[11]
@@ -404,6 +414,8 @@ finally:
         except (ProcessLookupError, ChildProcessError):
             pass
         os.close(fd)
+    shutil.rmtree(sockets, ignore_errors=True)
+    shutil.rmtree(scratch, ignore_errors=True)
 
 print("%d contract check(s) failed" % len(failures) if failures else "all contract checks passed")
 sys.exit(1 if failures else 0)
