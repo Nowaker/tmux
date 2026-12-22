@@ -112,6 +112,18 @@ input-coverage -r [-t target-pane]
 | Terminal activity (bottom and full-screen terminals) | pane input notice | `pane_input_count` advances on the terminal's host pane; open and close stay lifecycle events |
 | Loading screen draft and scroll | pane input coverage | a decoded unit lies wholly in trusted records |
 | Questions pane input, tab activation bindings | pane input coverage for stdin; `event_trusted` for bindings | trusted unit, or `event_trusted` is `1` |
+| OpenCode TUI composer submit (pause lifted by a prompt) | pane input coverage for the TUI's own stdin | the decoded unit that submitted the prompt is trusted; see below |
+
+### Binding a submission to a message
+
+tmux knows panes and bytes, not sessions or messages. A consumer that must prove a specific submission (the OpenCode TUI marking `metadata.pause.source.origin = "human"` for one `(sessionID, messageID)`) does the binding itself, in the process that reads the pane:
+
+1. The TUI aligns its stdin reader with the pane's coverage stream (from offset 0, or with the barrier) and tracks the stream offset of every byte it decodes.
+2. When a decoded unit submits the composer, the TUI asks `input-coverage -a <seq>` for the records covering that unit's bytes. It does this once per submission, not per keystroke.
+3. The submission is human only if every byte of the submitting unit is in `t` records and the reader is still aligned. The TUI attaches that verdict to the message it creates from that submission, before the server's `chat.message` hook returns.
+4. Anything that does not go through that reader is not human: a prompt delivered through an API, the composer bridge, a schedule, `send-keys`, `paste-buffer` or replay. Without a verdict, origin stays absent.
+
+The verdict covers the submitting keystroke only. Text inserted earlier into the composer by other means does not change it, and tmux makes no claim about it.
 
 Each consumer checks `input_provenance_version` first and records nothing derived from input on a server that does not report `1`.
 
