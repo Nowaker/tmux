@@ -1,6 +1,6 @@
 # Input provenance, version 1
 
-Status: contract under review. The server does not implement it yet; `regress/input-provenance.sh` is the acceptance test and fails until it does.
+Status: implemented on branch `feat/input-provenance`; not yet installed on any host. `regress/input-provenance.sh` is the acceptance test.
 
 ## What it answers
 

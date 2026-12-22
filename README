@@ -22,9 +22,9 @@ variation-selector-always-wide setting or fix VS16 advance inside pane content.
 
 docs/input-provenance.md specifies how the server will tell pane input that
 arrived through an attached terminal from send-keys, paste-buffer, mirrored,
-replayed and reported bytes, without recording key contents. It is under
-review and not implemented yet; regress/input-provenance.sh is its acceptance
-test and fails until it is.
+replayed and reported bytes, without recording key contents. It is implemented
+on branch feat/input-provenance; regress/input-provenance.sh is its acceptance
+test.
 
 * Fork experiment: interactive PTY handoff
 
