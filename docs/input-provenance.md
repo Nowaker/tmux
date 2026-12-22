@@ -1,0 +1,120 @@
+# Input provenance, version 1
+
+Status: contract under review. The server does not implement it yet; `regress/input-provenance.sh` is the acceptance test and fails until it does.
+
+## What it answers
+
+Vibeterm needs to tell input that came in through an attached terminal from bytes tmux writes to a pane for any other reason: `send-keys` (with or without `-K`), `paste-buffer`, `pipe-pane -I`, synchronize-panes mirroring, focus and theme reports, terminal-query replies, and anything a script replays or restores. Without this, a person typing and an agent driving tmux look the same to every consumer.
+
+Version 1 gives three things, each answering one question:
+
+1. **Pane input notice**: did a terminal deliver input to this pane, and when. Content-free.
+2. **Pane input coverage**: which bytes in this pane's input stream came from a terminal, in order, with every other byte accounted for. Byte counts only, never contents.
+3. **Event trust format**: was this key or mouse binding invoked by an event that came from a terminal.
+
+"Trusted" means the bytes arrived through an attached client terminal's input, decoded by the server's own terminal decoder. It does not prove a person pressed the key: whoever holds a client terminal's PTY master (a terminal emulator, ssh, a test harness writing to a PTY) is indistinguishable from a person. What it does exclude is every way of driving tmux through its own command interface.
+
+## Detecting support
+
+`#{input_provenance_version}` is the decimal version, `1` here. A tmux without this feature expands the unknown format to an empty string. A consumer that reads anything other than a version it understands treats the server as not supporting provenance: it counts no input as trusted and emits nothing derived from it. Older servers are never a reason to fall back to `client_activity` or `client_input_ms`.
+
+## Classification
+
+A delivery is one write the server makes to a pane's PTY master on its input path. Each delivery is classified when it is made:
+
+| Source | Trusted | Counts as a notice |
+|---|---|---|
+| Key or text from a client terminal, forwarded to the pane (`server-client.c` forward and capture-all-keys paths) | yes | yes |
+| Bracketed paste from a client terminal (`window_pane_paste`) | yes | yes, once per paste |
+| Mouse press, release, drag or wheel from a client terminal, forwarded to a pane that requested mouse reporting | yes | yes |
+| Pointer motion with no button held, forwarded under any-event tracking | yes | no |
+| `send-keys -M` run by a mouse binding (tmux's default mouse bindings forward this way) | as the binding's `event_trusted` | as the forwarded mouse event |
+| `send-keys` in every other form, including `-K`, `-l` and `-H` | no | no |
+| `paste-buffer`, `pipe-pane -I`, `adopt-pane` replay | no | no |
+| synchronize-panes copies of a key to the other panes (`window_pane_copy_key`); the pane the client actually targeted keeps its own classification | no | no |
+| Focus in/out reports and theme reports (`window.c`) | no | no |
+| Replies to the pane's own terminal queries (`input_reply`) | no | no |
+| Any write not listed here | no | no |
+
+A key is trusted only if its `key_event` was produced by the server's terminal decoder for a client that is attached, not a control client, not read-only, and not marked `KEYC_SENT`. Provenance is carried explicitly on the event from decoding to the pane write; it is never inferred from the client, the time, or the key value. Keys consumed by tmux itself (a binding, a mode, a menu, the prompt, a popup job) reach no pane and produce no delivery.
+
+### Nested clients
+
+A Vibeterm viewer is a tmux client attached to the same server from inside another pane, so its terminal is that pane's PTY. Bytes the server reads from such a client are trusted only through the chain the server can prove itself: the server tracks, per pane, the ordered trusted and untrusted spans it wrote into that pane, and a client whose terminal is that pane's PTY slave inherits each byte's classification as it reads it. A `send-keys` into the viewer pane therefore stays untrusted when it surfaces as the inner client's input. If the server cannot match a nested client's bytes to its own spans (the terminal belongs to a pane on another server, the spans were evicted, or the counts disagree), those bytes are untrusted. Unknown is never trusted.
+
+## Pane input notice
+
+Per-pane formats, readable with `display-message`, `list-panes -F`, or a control-mode `refresh-client -B` subscription:
+
+| Format | Meaning |
+|---|---|
+| `pane_input_count` | number of trusted deliveries that count as a notice, since the pane's input epoch began; `0` before the first |
+| `pane_input_ms` | wall-clock epoch milliseconds of the most recent such delivery; `0` before the first |
+| `pane_input_epoch` | the pane's current input epoch, a decimal integer that never repeats within the server's lifetime |
+
+A consumer detects new input by `pane_input_count` advancing within the same `pane_input_epoch`. The record carries the recipient pane and a time only: no key, no contents, no length, no offset. A changed epoch means the counter restarted and nothing may be inferred across it.
+
+## Pane input coverage
+
+For consumers that must decide byte by byte, such as the loading screen classifying what it reads from its own stdin.
+
+### Stream and epoch
+
+Every byte the server writes to a pane's PTY master advances that pane's input cursor, whatever its source. The cursor starts at 0 when the epoch begins: when the pane spawns, respawns, or adopts a PTY. Coverage records cover the stream contiguously, so the sum of their lengths equals the cursor.
+
+### Records
+
+```
+input-coverage [-a after-seq] [-t target-pane]
+```
+
+Prints one header line and then the records after `after-seq` (default: all retained), oldest first:
+
+```
+epoch <epoch> cursor <cursor> first <oldest-retained-seq> next <next-seq>
+<seq> <start> <length> <t|u>
+```
+
+`t` is trusted and `u` is everything else. Adjacent writes of the same class are merged into one record. The server retains at most 1024 records per pane; older ones are dropped. If `after-seq + 1` is older than `first`, the command prints the header followed by `gap`, and the consumer must treat every byte up to `cursor` as untrusted.
+
+### Aligning a reader
+
+A reader that has consumed the pane's input from offset 0 of the epoch is aligned. A reader that starts later aligns with a barrier:
+
+```
+input-coverage -b [-t target-pane]
+input-coverage -r [-t target-pane]
+```
+
+`-b` makes the server hold every further input write to the pane, from any source, in order, and prints the header with the cursor at that moment. The reader then drains its stdin until a non-blocking read returns no data; it is now at that cursor. `-r` releases the barrier and the held bytes are written. A barrier that is not released within 1 second, or whose held bytes exceed 64 KiB, is released by the server, which then starts a new epoch, so a stalled reader can never stall the pane.
+
+### Consumer rules
+
+- A decoded unit (a key, an escape sequence, a UTF-8 character, a paste) is trusted only if every one of its bytes lies in trusted records.
+- Reading more bytes than the cursor covers (for example `TIOCSTI`, which writes to the slave without the server), a changed epoch, a `gap`, a missing header, or a parse error makes everything not already classified untrusted until the reader aligns again.
+- The coverage stream is for the process reading that pane. It carries counts only, but it is not an activity record and must not be stored as one.
+
+## Event trust format
+
+`#{event_trusted}` is `1` while the server runs commands for a key or mouse binding whose event came from a client terminal under the same rules as a trusted delivery, and `0` everywhere else: bindings fired by `send-keys -K`, hooks, the command prompt, configuration files, `run-shell`, `source-file` and command-line clients. Commands nested under the binding (`if-shell -F` blocks, `{ }` groups) see the same value. A binding that starts a process passes it on explicitly, for example `run-shell -b "activate-window.ts --trusted #{event_trusted}"`; a process that receives no value, or anything but `1`, treats the action as untrusted.
+
+## Bounds
+
+- Coverage: at most 1024 records per pane, merged by class; no contents are retained.
+- Barrier: at most 64 KiB held and 1 second.
+- Nested-client matching uses the same per-pane records; matching past the retained window yields untrusted bytes, never trusted ones.
+- Notice formats are three integers per pane.
+
+## Consumers
+
+| Consumer | Uses | Emits when |
+|---|---|---|
+| Terminal activity (bottom and full-screen terminals) | pane input notice | `pane_input_count` advances on the terminal's host pane; open and close stay lifecycle events |
+| Loading screen draft and scroll | pane input coverage | a decoded unit lies wholly in trusted records |
+| Questions pane input, tab activation bindings | pane input coverage for stdin; `event_trusted` for bindings | trusted unit, or `event_trusted` is `1` |
+
+Each consumer checks `input_provenance_version` first and records nothing derived from input on a server that does not report `1`.
+
+## Acceptance test
+
+`regress/input-provenance.sh` drives a private server through real PTY clients. It checks each row of the classification table, nested viewers, the coverage arithmetic and `gap`, the barrier, `event_trusted` under real keys and `send-keys -K`, and that an unsupported server reports an empty version.
