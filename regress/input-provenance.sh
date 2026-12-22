@@ -351,6 +351,50 @@ try:
         assert header["first"] > first, header
         assert missing, "evicted records were not reported as a gap"
     check("evicted records are reported as a gap", gap)
+
+    def fence() -> None:
+        head = run("input-coverage", "-f", "-t", main).splitlines()[0].split()
+        assert head[8] == "fence", head
+        start, length, nonce = int(head[9]), int(head[10]), head[11]
+        assert len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce), nonce
+        expected = b"\033]9997;fence;" + nonce.encode() + b"\033\\"
+        assert length == len(expected), (length, expected)
+        assert int(head[3]) == start + length, head
+        settled(main, "main")
+        with open(os.path.join(scratch, "main"), "rb") as written:
+            written.seek(start)
+            assert written.read(length) == expected, "fence bytes"
+        assert classes_since(main, start) == {"u"}, classes_since(main, start)
+        second = run("input-coverage", "-f", "-t", main).splitlines()[0].split()[11]
+        assert second != nonce, "nonce reused"
+        settled(main, "main")
+    check("a fence lands in order as untrusted bytes carrying a fresh nonce", fence)
+
+    def moved() -> None:
+        moving = run("split-window", "-d", "-t", main, "-PF", "#{pane_id}", reader("moving"))
+        run("send-keys", "-t", moving, "x")
+        settled(moving, "moving")
+        before = coverage(moving)
+        run("swap-pane", "-d", "-s", moving, "-t", host)
+        run("swap-pane", "-d", "-s", host, "-t", moving)
+        run("break-pane", "-d", "-s", moving)
+        run("join-pane", "-d", "-s", moving, "-t", main)
+        run("move-pane", "-d", "-s", moving, "-t", host)
+        assert coverage(moving) == before, (before, coverage(moving))
+        run("kill-pane", "-t", moving)
+    check("swap-pane, break-pane, join-pane and move-pane keep a pane's epoch and records", moved)
+
+    def control() -> None:
+        p = subprocess.run(server + ["-C", "attach-session", "-t", "host"],
+                           input="input-coverage -t %s\n" % host,
+                           capture_output=True, text=True, timeout=5)
+        lines = p.stdout.splitlines()
+        heads = [i for i, line in enumerate(lines[1:], 1)
+                 if lines[i - 1].startswith("%begin") and line.startswith("epoch ")]
+        assert heads, lines
+        assert lines[heads[0]].split()[0::2][:4] == ["epoch", "cursor", "first", "next"], lines
+        assert any(line.startswith("%end") for line in lines[heads[0]:]), lines
+    check("input-coverage answers through a control-mode client", control)
 finally:
     subprocess.run(server + ["kill-server"], capture_output=True, timeout=5)
     for pid, fd in terminals.items():

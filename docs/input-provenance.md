@@ -67,7 +67,7 @@ For consumers that must decide byte by byte, such as the loading screen classify
 
 ### Stream and epoch
 
-Every byte the server writes to a pane's PTY master advances that pane's input cursor, whatever its source. The cursor starts at 0 when the epoch begins: when the pane spawns, respawns, or adopts a PTY. Coverage records cover the stream contiguously, so the sum of their lengths equals the cursor.
+Every byte the server writes to a pane's PTY master advances that pane's input cursor, whatever its source. The cursor starts at 0 when the epoch begins: when the pane spawns, respawns, or adopts a PTY. Coverage records cover the stream contiguously, so the sum of their lengths equals the cursor. The epoch belongs to the PTY, not to the pane's place: `swap-pane`, `break-pane`, `join-pane` and `move-pane`, across windows or sessions, keep the pane's epoch, cursor and records.
 
 ### Records
 
@@ -84,20 +84,39 @@ epoch <epoch> cursor <cursor> first <oldest-retained-seq> next <next-seq>
 
 `t` is trusted and `u` is everything else. Adjacent writes of the same class are merged into one record. The server retains at most 1024 records per pane; older ones are dropped. If `after-seq + 1` is older than `first`, the command prints the header followed by `gap`, and the consumer must treat every byte up to `cursor` as untrusted.
 
+`input-coverage` is an ordinary command, so a consumer can keep one control-mode client and read coverage through it; the output arrives between `%begin` and `%end` like any other command's.
+
 ### Aligning a reader
 
-A reader that has consumed the pane's input from offset 0 of the epoch is aligned. A reader that starts later aligns with a barrier:
+A reader that has consumed the pane's input, in raw mode, from offset 0 of the epoch is aligned. A reader that starts later, or that has just entered raw mode, aligns with a fence or a barrier. Bytes it reads before it is aligned are still input: it processes them as usual and classifies them as untrusted. Aligning never discards input.
+
+#### Fence
+
+```
+input-coverage -f [-t target-pane]
+```
+
+The server appends a fence to the pane's input stream, in order with every other write, and records it as `u`. The fence is the private sequence `ESC ] 9997 ; fence ; <nonce> ESC \`, where `<nonce>` is 32 lowercase hex digits generated for this call and printed only in its output. The header gains the fence's place:
+
+```
+epoch <epoch> cursor <cursor> first <oldest-retained-seq> next <next-seq> fence <start> <length> <nonce>
+```
+
+The reader keeps reading and processing its stdin; when it decodes the fence carrying that exact nonce, it is aligned and the next byte it reads is at offset `start + length`. The fence holds nothing, so it needs no timeout and works however slowly the reader gets there. The program reading the pane receives the fence bytes, so a consumer only fences a pane whose program decodes and drops them. A fence whose nonce is not one this reader asked for is an ordinary untrusted escape sequence.
+
+#### Barrier
 
 ```
 input-coverage -b [-t target-pane]
 input-coverage -r [-t target-pane]
 ```
 
-`-b` makes the server hold every further input write to the pane, from any source, in order, and prints the header with the cursor at that moment. The reader then drains its stdin until a non-blocking read returns no data; it is now at that cursor. `-r` releases the barrier and the held bytes are written. A barrier that is not released within 1 second, or whose held bytes exceed 64 KiB, is released by the server, which then starts a new epoch, so a stalled reader can never stall the pane.
+For readers that can read non-blocking. `-b` makes the server hold every further input write to the pane, from any source, in order, and prints the header with the cursor at that moment. The reader then reads and processes its stdin, as untrusted, until a non-blocking read returns no data; it is now at that cursor. `-r` releases the barrier and the held bytes are written. A barrier that is not released within 1 second, or whose held bytes exceed 64 KiB, is released by the server, which then starts a new epoch, so a stalled reader can never stall the pane.
 
 ### Consumer rules
 
 - A decoded unit (a key, an escape sequence, a UTF-8 character, a paste) is trusted only if every one of its bytes lies in trusted records.
+- Offsets are valid only while the reader's terminal is in raw mode (the `cfmakeraw` settings: no `ICANON`, `ISIG`, `IXON` or `IEXTEN`, no input translation). In any other mode the line discipline can drop or rewrite bytes (erase and kill, `^C` `^Z` `^\`, `^S` `^Q`, `^V`), so the reader reads fewer bytes than the server wrote without knowing it. Bytes read outside raw mode are untrusted, and a reader that enters raw mode aligns again before it trusts anything.
 - Reading more bytes than the cursor covers (for example `TIOCSTI`, which writes to the slave without the server), a changed epoch, a `gap`, a missing header, or a parse error makes everything not already classified untrusted until the reader aligns again.
 - The coverage stream is for the process reading that pane. It carries counts only, but it is not an activity record and must not be stored as one.
 
@@ -136,4 +155,4 @@ Each consumer checks `input_provenance_version` first and records nothing derive
 
 ## Acceptance test
 
-`regress/input-provenance.sh` drives a private server through real PTY clients. It checks each row of the classification table, nested viewers, the coverage arithmetic and `gap`, the barrier, `event_trusted` under real keys and `send-keys -K`, and that an unsupported server reports an empty version.
+`regress/input-provenance.sh` drives a private server through real PTY clients. It checks each row of the classification table, nested viewers, the coverage arithmetic and `gap`, the barrier, the fence, pane moves keeping their records, coverage over a control-mode client, `event_trusted` under real keys and `send-keys -K`, and that an unsupported server reports an empty version.
