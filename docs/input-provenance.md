@@ -82,7 +82,7 @@ epoch <epoch> cursor <cursor> first <oldest-retained-seq> next <next-seq>
 <seq> <start> <length> <t|u>
 ```
 
-`t` is trusted and `u` is everything else. Adjacent writes of the same class are merged into one record. The server retains at most 1024 records per pane; older ones are dropped. If `after-seq + 1` is older than `first`, the command prints the header followed by `gap`, and the consumer must treat every byte up to `cursor` as untrusted.
+`t` is trusted and `u` is everything else. Adjacent writes of the same class are merged into one record, so the newest record (`next - 1`) can still grow after a reader has seen it; every older record is final. A reader that continues from the newest record it saw asks for `-a <that seq - 1>`, which returns that record again with its current length. The server retains at most 1024 records per pane; older ones are dropped. If `after-seq + 1` is older than `first`, the command prints the header followed by `gap`, and the consumer must treat every byte up to `cursor` as untrusted.
 
 `input-coverage` is an ordinary command, so a consumer can keep one control-mode client and read coverage through it; the output arrives between `%begin` and `%end` like any other command's.
 
