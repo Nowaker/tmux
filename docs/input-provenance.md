@@ -28,15 +28,22 @@ A delivery is one write the server makes to a pane's PTY master on its input pat
 | Bracketed paste from a client terminal (`window_pane_paste`) | yes | yes, once per paste |
 | Mouse press, release, drag or wheel from a client terminal, forwarded to a pane that requested mouse reporting | yes | yes |
 | Pointer motion with no button held, forwarded under any-event tracking | yes | no |
-| `send-keys -M` run by a mouse binding (tmux's default mouse bindings forward this way) | as the binding's `event_trusted` | as the forwarded mouse event |
-| `send-keys` in every other form, including `-K`, `-l` and `-H` | no | no |
-| `paste-buffer`, `pipe-pane -I`, `adopt-pane` replay | no | no |
+| `send-keys` in any form except `-K` (plain keys, `-l`, `-H`, `-M`) and `paste-buffer`, run in the command queue of a key or mouse binding whose `event_trusted` is `1` (see [Binding writes](#binding-writes)) | yes | yes, at most once per pane per binding event |
+| `send-keys` and `paste-buffer` anywhere else, including from a binding whose `event_trusted` is `0` | no | no |
+| `send-keys -K` | no (it fires a binding whose `event_trusted` is `0`) | no |
+| `pipe-pane -I`, `adopt-pane` replay | no | no |
 | synchronize-panes copies of a key to the other panes (`window_pane_copy_key`); the pane the client actually targeted keeps its own classification | no | no |
 | Focus in/out reports and theme reports (`window.c`) | no | no |
 | Replies to the pane's own terminal queries (`input_reply`) | no | no |
 | Any write not listed here | no | no |
 
 A key is trusted only if its `key_event` was produced by the server's terminal decoder for a client that is attached, not a control client, not read-only, and not marked `KEYC_SENT`. Provenance is carried explicitly on the event from decoding to the pane write; it is never inferred from the client, the time, or the key value. Keys consumed by tmux itself (a binding, a mode, a menu, the prompt, a popup job) reach no pane and produce no delivery.
+
+### Binding writes
+
+A binding often answers a key or click by writing its own bytes into a pane instead of forwarding the event: tmux's default mouse bindings use `send-keys -M`, and Vibeterm's sidebar and pane apps write in-band click, wheel, drag and Enter records with `send-keys -H`, `send-keys -l` and `paste-buffer`, built from formats only the binding can expand. Those writes are trusted when they run in the binding's own command queue and the binding's `event_trusted` is `1`. The queue includes commands nested in `if-shell -F` blocks and `{ }` groups and commands run by `run-shell -C`, because those carry the binding's command state. It never includes anything a process started by `run-shell` (with or without `-b`) or `if-shell` without `-F` sends back through the command interface: that is a new command client, and its commands are untrusted. Hooks, configuration files and `send-keys -K` give `event_trusted` `0`, so their writes are untrusted.
+
+For these writes, trusted means "written because a terminal event fired this binding", not "these are the bytes a person typed": the binding chose the bytes. All of one binding event's writes into a pane advance `pane_input_count` once.
 
 ### Nested clients
 
@@ -96,7 +103,7 @@ input-coverage -r [-t target-pane]
 
 ## Event trust format
 
-`#{event_trusted}` is `1` while the server runs commands for a key or mouse binding whose event came from a client terminal under the same rules as a trusted delivery, and `0` everywhere else: bindings fired by `send-keys -K`, hooks, the command prompt, configuration files, `run-shell`, `source-file` and command-line clients. Commands nested under the binding (`if-shell -F` blocks, `{ }` groups) see the same value. A binding that starts a process passes it on explicitly, for example `run-shell -b "activate-window.ts --trusted #{event_trusted}"`; a process that receives no value, or anything but `1`, treats the action as untrusted.
+`#{event_trusted}` is `1` while the server runs commands for a key or mouse binding whose event came from a client terminal under the same rules as a trusted delivery, and `0` everywhere else: bindings fired by `send-keys -K`, hooks, the command prompt, configuration files, `run-shell`, `source-file` and command-line clients. Commands nested under the binding (`if-shell -F` blocks, `{ }` groups, `run-shell -C`) see the same value, and their `send-keys` and `paste-buffer` writes take it as described in [Binding writes](#binding-writes). A binding that starts a process passes it on explicitly, for example `run-shell -b "activate-window.ts --trusted #{event_trusted}"`; a process that receives no value, or anything but `1`, treats the action as untrusted.
 
 ## Bounds
 

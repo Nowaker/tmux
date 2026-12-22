@@ -274,6 +274,40 @@ try:
         run("unbind-key", "-n", "F5")
     check("event_trusted is 1 for a terminal key, 0 for send-keys -K and commands", binding_trust)
 
+    def binding_writes() -> None:
+        shell_send = "%s -L%s send-keys -t %s E" % (tmux, label, main)
+        run("bind-key", "-n", "F6",
+            "send-keys -t %s -H 41 ; run-shell -C \"send-keys -t %s -l BC\" ; "
+            "set-buffer -b provenance D ; paste-buffer -b provenance -t %s ; "
+            "run-shell \"%s\"" % (main, main, main, shell_send))
+        before_count = count(main)
+        start = coverage(main)[0]["cursor"]
+        os.write(fd, b"\033[17~")
+        wait_for("binding writes", lambda: received("main") >= start + 5)
+        settled(main, "main")
+        _, records, _ = coverage(main)
+        trusts = [trust for _, begin, length, trust in records if begin + length > start]
+        assert trusts == ["t", "u"], trusts
+        assert last_record(main)[2:] == (1, "u"), "run-shell child write trusted"
+        assert count(main) == before_count + 1, "one binding event is one notice"
+        start = coverage(main)[0]["cursor"]
+        run("send-keys", "-K", "-c", client, "F6")
+        wait_for("injected binding writes", lambda: received("main") >= start + 5)
+        settled(main, "main")
+        assert classes_since(main, start) == {"u"}, classes_since(main, start)
+        assert count(main) == before_count + 1, "injected binding counted"
+        run("unbind-key", "-n", "F6")
+
+        run("bind-key", "-n", "MouseDown3Pane", "send-keys", "-t", "=", "-H", "52")
+        start = coverage(main)[0]["cursor"]
+        os.write(fd, b"\033[<2;10;5M")
+        wait_for("right-click binding write", lambda: received("main") >= start + 1)
+        settled(main, "main")
+        assert classes_since(main, start) == {"t"}, classes_since(main, start)
+        run("unbind-key", "-n", "MouseDown3Pane")
+    check("a terminal-fired binding's own send-keys and paste-buffer writes are trusted; "
+          "its run-shell children and send-keys -K are not", binding_writes)
+
     def nested() -> None:
         viewer = run("new-window", "-t", "main", "-PF", "#{pane_id}",
                      "env -u TMUX %s -L%s attach-session -t host" % (tmux, label))
