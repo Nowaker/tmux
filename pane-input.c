@@ -279,6 +279,24 @@ window_pane_input_find_slave(struct client *c)
 }
 
 /*
+ * Is this client's terminal a pane of another multiplexer? Its send-keys looks
+ * like typing here. TMUX_PANE says so on the same machine; ssh drops that but
+ * passes TERM, and a tmux whose TERM was changed still names itself when asked
+ * for its version.
+ */
+static int
+window_pane_input_is_foreign(struct client *c)
+{
+	if (environ_find(c->environ, "TMUX_PANE") != NULL)
+		return (1);
+	if (c->term_name != NULL &&
+	    (strncmp(c->term_name, "tmux", 4) == 0 ||
+	    strncmp(c->term_name, "screen", 6) == 0))
+		return (1);
+	return (c->term_type != NULL && strncmp(c->term_type, "tmux ", 5) == 0);
+}
+
+/*
  * Classify size bytes just read from a client's terminal. A client whose
  * terminal is the slave of one of our panes consumes that pane's records in
  * read order, but only while the bytes it has read plus those still waiting
@@ -296,8 +314,7 @@ window_pane_input_client_read(struct client *c, size_t size)
 
 	wp = window_pane_input_find_slave(c);
 	if (wp == NULL) {
-		tty_keys_span(tty, size,
-		    environ_find(c->environ, "TMUX_PANE") == NULL);
+		tty_keys_span(tty, size, !window_pane_input_is_foreign(c));
 		return;
 	}
 	if (wp->id != tty->nested_pane) {

@@ -49,6 +49,10 @@ For these writes, trusted means "written because a terminal event fired this bin
 
 A Vibeterm viewer is a tmux client attached to the same server from inside another pane, so its terminal is that pane's PTY. Bytes the server reads from such a client are trusted only through the chain the server can prove itself: the server tracks, per pane, the ordered trusted and untrusted spans it wrote into that pane, and a client whose terminal is that pane's PTY slave inherits each byte's classification as it reads it. A `send-keys` into the viewer pane therefore stays untrusted when it surfaces as the inner client's input. If the server cannot match a nested client's bytes to its own spans (the terminal belongs to a pane on another server, the spans were evicted, or the counts disagree), those bytes are untrusted. Unknown is never trusted.
 
+A client whose terminal is a pane of another multiplexer is untrusted throughout, because that multiplexer's `send-keys` arrives here looking like typing. The server recognises one by any of: `TMUX_PANE` in the client's environment (same machine), a client `TERM` beginning with `tmux` or `screen` (which ssh passes on), or a terminal that names itself `tmux` when asked for its version (XTVERSION), which covers a tmux pane whose `TERM` was changed. A person typing through such a chain is therefore not counted either.
+
+Limits: a tmux pane with a changed `TERM` and no `TMUX_PANE` is recognised only once its version reply arrives, so bytes before that are classified as a terminal's; if no reply arrives within the server's query timeout it is never recognised. A program that neither sets such a `TERM` nor names itself (another multiplexer, `expect`, a test harness) holds the PTY master and is indistinguishable from a terminal, as described under [What it answers](#what-it-answers).
+
 ## Pane input notice
 
 Per-pane formats, readable with `display-message`, `list-panes -F`, or a control-mode `refresh-client -B` subscription:

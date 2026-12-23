@@ -32,6 +32,9 @@ scratch = tempfile.mkdtemp(prefix="tmux-provenance-")
 # short directory of our own (macOS caps socket paths near 104 bytes).
 sockets = tempfile.mkdtemp(prefix="tmux-prov-", dir="/tmp")
 os.environ["TMUX_TMPDIR"] = sockets
+# Run from inside a tmux pane, every client below would count as nested in it.
+os.environ.pop("TMUX", None)
+os.environ.pop("TMUX_PANE", None)
 terminals: dict[int, int] = {}
 output: dict[int, bytearray] = {}
 failures: list[str] = []
@@ -332,6 +335,30 @@ try:
         assert count(host) == before + 1, "key injected into the viewer counted"
         run("kill-pane", "-t", viewer)
     check("nested viewer inherits the outer classification", nested)
+
+    def foreign(term: str) -> None:
+        # What ssh from a pane of another tmux looks like: no TMUX, no TMUX_PANE.
+        outer = [tmux, "-L" + label + "outer", "-f/dev/null"]
+        clients = len(run("list-clients").splitlines())
+        subprocess.run(outer + ["new-session", "-d", "-x", "80", "-y", "24",
+                       "env -u TMUX -u TMUX_PANE %s %s -L%s attach-session -t host" % (term, tmux, label)],
+                       check=True, timeout=5)
+        try:
+            wait_for("outer tmux to identify itself", lambda: any(
+                line.startswith("tmux ") for line in run("list-clients", "-t", "host", "-F", "#{client_termtype}").splitlines()))
+            before = count(host)
+            start = coverage(host)[0]["cursor"]
+            subprocess.run(outer + ["send-keys", "s"], check=True, timeout=5)
+            wait_for("injected key reaches host", lambda: coverage(host)[0]["cursor"] > start)
+            settled(host, "host")
+            trusts = {trust for _, begin, length, trust in coverage(host)[1] if begin + length > start}
+            assert trusts == {"u"}, trusts
+            assert count(host) == before, "key injected through another tmux counted"
+        finally:
+            subprocess.run(outer + ["kill-server"], capture_output=True, timeout=5)
+            wait_for("outer client to leave", lambda: len(run("list-clients").splitlines()) == clients)
+    check("another server's tmux without TMUX_PANE, as over ssh, is untrusted", lambda: foreign(""))
+    check("the same with TERM overridden is untrusted", lambda: foreign("TERM=xterm-256color"))
 
     def barrier() -> None:
         header, _, _ = coverage(main)
