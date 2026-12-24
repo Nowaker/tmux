@@ -790,6 +790,102 @@ tty_keys_apply(struct tty *tty, const char *buf, struct tty_key_parse *kp)
 	}
 }
 
+/* Append classified bytes just read into the input buffer. */
+void
+tty_keys_span(struct tty *tty, size_t size, int trusted)
+{
+	struct tty_input_span	*span = NULL;
+
+	if (size == 0)
+		return;
+	if (tty->in_nspans != 0)
+		span = &tty->in_spans[tty->in_nspans - 1];
+	if (span != NULL && span->trusted == trusted) {
+		span->size += size;
+		return;
+	}
+	tty->in_spans = xreallocarray(tty->in_spans, tty->in_nspans + 1,
+	    sizeof *tty->in_spans);
+	span = &tty->in_spans[tty->in_nspans++];
+	span->size = size;
+	span->trusted = trusted;
+}
+
+/* Free the classification of the input buffer. */
+void
+tty_keys_free_spans(struct tty *tty)
+{
+	free(tty->in_spans);
+	tty->in_spans = NULL;
+	tty->in_nspans = 0;
+}
+
+/* Are all of the first size bytes of the input buffer trusted? */
+static int
+tty_keys_trusted(struct tty *tty, size_t size)
+{
+	u_int	i;
+
+	for (i = 0; i < tty->in_nspans; i++) {
+		if (!tty->in_spans[i].trusted)
+			return (0);
+		if (tty->in_spans[i].size >= size)
+			return (1);
+		size -= tty->in_spans[i].size;
+	}
+	return (0);
+}
+
+/* Remove bytes and their classification from the input buffer. */
+static void
+tty_keys_drain(struct tty *tty, size_t size)
+{
+	struct tty_input_span	*span;
+
+	evbuffer_drain(tty->in, size);
+	while (size != 0 && tty->in_nspans != 0) {
+		span = &tty->in_spans[0];
+		if (span->size > size) {
+			span->size -= size;
+			break;
+		}
+		size -= span->size;
+		tty->in_nspans--;
+		memmove(tty->in_spans, tty->in_spans + 1,
+		    tty->in_nspans * sizeof *tty->in_spans);
+	}
+}
+
+/*
+ * Get the provenance of a decoded key from the start of the input buffer: a
+ * fresh serial if it came from an attached client's terminal, otherwise 0.
+ * The keys of one bracketed paste share a serial.
+ */
+static uint64_t
+tty_keys_provenance(struct tty *tty, key_code key, size_t size)
+{
+	static uint64_t	 last;
+	struct client	*c = tty->client;
+	key_code	 base = key & KEYC_MASK_KEY;
+
+	if (base == KEYC_PASTE_START)
+		tty->paste_provenance = 0;
+	if ((c->flags & (CLIENT_CONTROL|CLIENT_READONLY|
+	    CLIENT_UNATTACHEDFLAGS)) ||
+	    c->session == NULL ||
+	    (key & KEYC_SENT) ||
+	    !tty_keys_trusted(tty, size))
+		return (0);
+	if (base == KEYC_PASTE_START ||
+	    base == KEYC_PASTE_END ||
+	    (tty->flags & TTY_BRACKETPASTE)) {
+		if (tty->paste_provenance == 0)
+			tty->paste_provenance = ++last;
+		return (tty->paste_provenance);
+	}
+	return (++last);
+}
+
 /* Process at least one key in the buffer. Return 0 if no keys present. */
 int
 tty_keys_next(struct tty *tty)
@@ -803,6 +899,7 @@ tty_keys_next(struct tty *tty)
 	key_code		 key, onlykey;
 	struct tty_key_parse	 kp;
 	struct key_event	*event;
+	uint64_t		 provenance = 0;
 
 	/* Get key buffer. */
 	buf = EVBUFFER_DATA(tty->in);
@@ -817,7 +914,7 @@ tty_keys_next(struct tty *tty)
 		if (event_initialized(&tty->key_timer))
 			evtimer_del(&tty->key_timer);
 		tty->flags &= ~TTY_TIMER;
-		evbuffer_drain(tty->in, len);
+		tty_keys_drain(tty, len);
 		return (1);
 	}
 
@@ -968,6 +1065,8 @@ complete_key:
 
 	/* Apply terminal replies and mouse state. */
 	tty_keys_apply(tty, buf, &kp);
+	if (kp.key != KEYC_UNKNOWN)
+		provenance = tty_keys_provenance(tty, kp.key, kp.size);
 
 	/* Record input from the terminal before dispatch can consume it. */
 	if (!(c->flags & (CLIENT_CONTROL|CLIENT_UNATTACHEDFLAGS)) &&
@@ -1005,6 +1104,7 @@ complete_key:
 	if (kp.key != KEYC_UNKNOWN) {
 		event = xcalloc(1, sizeof *event);
 		event->key = kp.key;
+		event->provenance = provenance;
 		memcpy(&event->m, &kp.m, sizeof event->m);
 
 		event->buf = xmalloc(kp.size);
@@ -1018,7 +1118,7 @@ complete_key:
 	}
 
 	/* Remove data from buffer. */
-	evbuffer_drain(tty->in, kp.size);
+	tty_keys_drain(tty, kp.size);
 
 	return (1);
 }

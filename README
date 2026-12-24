@@ -18,6 +18,14 @@ keeps subsequent text at the grid's logical coordinate. Ordinary text and
 pane wrapping retain their existing path. This does not change the server's
 variation-selector-always-wide setting or fix VS16 advance inside pane content.
 
+* Fork contract: input provenance
+
+docs/input-provenance.md specifies how the server will tell pane input that
+arrived through an attached terminal from send-keys, paste-buffer, mirrored,
+replayed and reported bytes, without recording key contents. It is implemented
+on branch feat/input-provenance; regress/input-provenance.sh is its acceptance
+test.
+
 * Fork experiment: interactive PTY handoff
 
 This fork adds explicit park-pane, adopt-pane, handoff-status and

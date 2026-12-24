@@ -1063,13 +1063,13 @@ window_pane_update_focus(struct window_pane *wp)
 		if (!focused && (wp->flags & PANE_FOCUSED)) {
 			log_debug("%s: %%%u focus out", __func__, wp->id);
 			if (wp->base.mode & MODE_FOCUSON)
-				bufferevent_write(wp->event, "\033[O", 3);
+				window_pane_input_write(wp, "\033[O", 3, 0, 0);
 			events_fire_pane("pane-focus-out", wp);
 			wp->flags &= ~PANE_FOCUSED;
 		} else if (focused && (~wp->flags & PANE_FOCUSED)) {
 			log_debug("%s: %%%u focus in", __func__, wp->id);
 			if (wp->base.mode & MODE_FOCUSON)
-				bufferevent_write(wp->event, "\033[I", 3);
+				window_pane_input_write(wp, "\033[I", 3, 0, 0);
 			events_fire_pane("pane-focus-in", wp);
 			wp->flags |= PANE_FOCUSED;
 		} else
@@ -1817,6 +1817,7 @@ window_pane_create(struct window *w, u_int sx, u_int sy, u_int hlimit)
 	RB_INSERT(window_pane_tree, &all_window_panes, wp);
 
 	wp->fd = -1;
+	window_pane_input_start(wp);
 
 	TAILQ_INIT(&wp->modes);
 
@@ -1997,6 +1998,7 @@ window_pane_destroy(struct window_pane *wp)
 	window_pane_free_modes(wp);
 	screen_write_sync_clear_dirty(wp);
 
+	window_pane_input_free(wp);
 	if (wp->event != NULL) {
 		bufferevent_free(wp->event);
 		wp->event = NULL;
@@ -2102,6 +2104,7 @@ window_pane_set_event(struct window_pane *wp)
 	if (wp->event == NULL)
 		fatalx("out of memory");
 	wp->ictx = input_init(wp, wp->event, &wp->palette);
+	window_pane_input_start(wp);
 
 	bufferevent_enable(wp->event, EV_READ|EV_WRITE);
 }
@@ -2462,7 +2465,7 @@ window_pane_copy_paste(struct window_pane *wp, char *buf, size_t len)
 		    window_pane_is_visible(loop) &&
 		    options_get_number(loop->options, "synchronize-panes")) {
 			log_debug("%s: %.*s", __func__, (int)len, buf);
-			bufferevent_write(loop->event, buf, len);
+			window_pane_input_write(loop, buf, len, 0, 0);
 		}
 	}
 }
@@ -2479,12 +2482,13 @@ window_pane_copy_key(struct window_pane *wp, key_code key)
 		    (~loop->flags & PANE_INPUTOFF) &&
 		    window_pane_is_visible(loop) &&
 		    options_get_number(loop->options, "synchronize-panes"))
-			input_key_pane(loop, key, NULL);
+			input_key_pane(loop, key, NULL, 0);
 	}
 }
 
 void
-window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
+window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len,
+    uint64_t provenance)
 {
 	if (!TAILQ_EMPTY(&wp->modes))
 		return;
@@ -2496,7 +2500,7 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 		return;
 
 	log_debug("%s: %.*s", __func__, (int)len, buf);
-	bufferevent_write(wp->event, buf, len);
+	window_pane_input_write(wp, buf, len, provenance, INPUT_NOTICE);
 
 	if (wp->popup_owner == NULL &&
 	    options_get_number(wp->options, "synchronize-panes"))
@@ -2505,7 +2509,8 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 
 int
 window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
-    struct winlink *wl, key_code key, struct mouse_event *m)
+    struct winlink *wl, key_code key, struct mouse_event *m,
+    uint64_t provenance)
 {
 	struct window_mode_entry	*wme;
 
@@ -2530,7 +2535,7 @@ window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
 	if (wp->fd == -1 || wp->flags & PANE_INPUTOFF)
 		return (0);
 
-	if (input_key_pane(wp, key, m) != 0)
+	if (input_key_pane(wp, key, m, provenance) != 0)
 		return (-1);
 
 	if (KEYC_IS_MOUSE(key))
@@ -3307,11 +3312,11 @@ window_pane_send_theme_update(struct window_pane *wp)
 	switch (theme) {
 	case THEME_LIGHT:
 		log_debug("%s: %%%u light theme", __func__, wp->id);
-		bufferevent_write(wp->event, "\033[?997;2n", 9);
+		window_pane_input_write(wp, "\033[?997;2n", 9, 0, 0);
 		break;
 	case THEME_DARK:
 		log_debug("%s: %%%u dark theme", __func__, wp->id);
-		bufferevent_write(wp->event, "\033[?997;1n", 9);
+		window_pane_input_write(wp, "\033[?997;1n", 9, 0, 0);
 		break;
 	case THEME_UNKNOWN:
 		log_debug("%s: %%%u unknown theme", __func__, wp->id);

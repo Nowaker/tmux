@@ -433,7 +433,7 @@ handoff_park(struct window_pane *wp, struct sockaddr_un *address,
 	    wp->resize_sync_phase != WINDOW_PANE_RESIZE_SYNC_NONE ||
 	    (wp->base.mode & MODE_SYNC) || !input_handoff_safe(wp->ictx) ||
 	    EVBUFFER_LENGTH(wp->event->input) != 0 ||
-	    EVBUFFER_LENGTH(wp->event->output) != 0 ||
+	    EVBUFFER_LENGTH(wp->event->output) != 0 || wp->input.barrier ||
 	    wp->base.rupper != 0 || wp->base.rlower != wp->sy - 1 ||
 	    wp->palette.palette != NULL || wp->palette.default_palette != NULL ||
 	    wp->palette.fg != 8 || wp->palette.bg != 8 ||

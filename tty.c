@@ -190,6 +190,7 @@ tty_read_callback(__unused int fd, __unused short events, void *data)
 		return;
 	}
 	log_debug("%s: read %d bytes (already %zu)", name, nread, size);
+	window_pane_input_client_read(c, nread);
 
 	while (tty_keys_next(tty))
 		;
@@ -564,6 +565,8 @@ tty_close(struct tty *tty)
 
 	if (tty->flags & TTY_OPENED) {
 		evbuffer_free(tty->in);
+		tty_keys_free_spans(tty);
+		tty->nested_aligned = 0;
 		event_del(&tty->event_in);
 		evbuffer_free(tty->out);
 		event_del(&tty->event_out);

@@ -45,13 +45,21 @@ const struct cmd_entry cmd_paste_buffer_entry = {
 };
 
 static void
-cmd_paste_buffer_paste(struct window_pane *wp, const char *buf, size_t len)
+cmd_paste_buffer_write(struct window_pane *wp, const char *buf, size_t len,
+    uint64_t provenance)
+{
+	window_pane_input_write(wp, buf, len, provenance, INPUT_NOTICE);
+}
+
+static void
+cmd_paste_buffer_paste(struct window_pane *wp, const char *buf, size_t len,
+    uint64_t provenance)
 {
 	char	*cp;
 	size_t	 n;
 
 	n = utf8_stravisx(&cp, buf, len, VIS_SAFE|VIS_NOSLASH);
-	bufferevent_write(wp->event, cp, n);
+	cmd_paste_buffer_write(wp, cp, n, provenance);
 	free(cp);
 }
 
@@ -65,6 +73,7 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 	const char		*sepstr, *bufname, *bufdata, *bufend, *line;
 	size_t			 seplen, bufsize, len;
 	int			 bracket = args_has(args, 'p');
+	uint64_t		 provenance = cmdq_get_event(item)->provenance;
 
 	if (window_pane_exited(wp)) {
 		cmdq_error(item, "target pane has exited");
@@ -96,7 +105,7 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 		seplen = strlen(sepstr);
 
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
-			bufferevent_write(wp->event, "\033[200~", 6);
+			cmd_paste_buffer_write(wp, "\033[200~", 6, provenance);
 
 		bufdata = paste_buffer_data(pb, &bufsize);
 		bufend = bufdata + bufsize;
@@ -107,23 +116,23 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 				break;
 			len = line - bufdata;
 			if (args_has(args, 'S'))
-				bufferevent_write(wp->event, bufdata, len);
+				cmd_paste_buffer_write(wp, bufdata, len, provenance);
 			else
-				cmd_paste_buffer_paste(wp, bufdata, len);
-			bufferevent_write(wp->event, sepstr, seplen);
+				cmd_paste_buffer_paste(wp, bufdata, len, provenance);
+			cmd_paste_buffer_write(wp, sepstr, seplen, provenance);
 
 			bufdata = line + 1;
 		}
 		if (bufdata != bufend) {
 			len = bufend - bufdata;
 			if (args_has(args, 'S'))
-				bufferevent_write(wp->event, bufdata, len);
+				cmd_paste_buffer_write(wp, bufdata, len, provenance);
 			else
-				cmd_paste_buffer_paste(wp, bufdata, len);
+				cmd_paste_buffer_paste(wp, bufdata, len, provenance);
 		}
 
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
-			bufferevent_write(wp->event, "\033[201~", 6);
+			cmd_paste_buffer_write(wp, "\033[201~", 6, provenance);
 	}
 
 	if (pb != NULL && args_has(args, 'd'))

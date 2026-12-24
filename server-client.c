@@ -1202,6 +1202,7 @@ have_event:
 
 		if (type != KEYC_TYPE_TRIPLECLICK && KEYC_CLICK_TIMEOUT != 0) {
 			memcpy(&c->click_event, m, sizeof c->click_event);
+			c->click_provenance = event->provenance;
 			c->click_button = m->b;
 			c->click_loc = loc;
 			c->click_wp = m->wp;
@@ -1782,14 +1783,15 @@ forward_key:
 	if (c->flags & CLIENT_READONLY)
 		goto out;
 	if (wp != NULL)
-		window_pane_key(wp, c, s, wl, key, m);
+		window_pane_key(wp, c, s, wl, key, m, event->provenance);
 	goto out;
 
 paste_key:
 	if (c->flags & CLIENT_READONLY)
 		goto out;
 	if (event->buf != NULL)
-		window_pane_paste(wp, key, event->buf, event->len);
+		window_pane_paste(wp, key, event->buf, event->len,
+		    event->provenance);
 	key = KEYC_NONE;
 	goto out;
 
@@ -1920,7 +1922,8 @@ server_client_handle_key0(struct client *c, struct key_event *event,
 					}
 				}
 			}
-			window_pane_key(wp, c, s, s->curw, key, m);
+			window_pane_key(wp, c, s, s->curw, key, m,
+			    event->provenance);
 			return (0);
 		}
 
@@ -2545,6 +2548,7 @@ server_client_click_timer(__unused int fd, __unused short events, void *data)
 		 */
 		event = xcalloc(1, sizeof *event);
 		event->key = KEYC_DOUBLECLICK;
+		event->provenance = c->click_provenance;
 		memcpy(&event->m, &c->click_event, sizeof event->m);
 		if (!server_client_handle_key(c, event)) {
 			free(event->buf);

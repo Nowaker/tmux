@@ -3345,6 +3345,99 @@ zooms the pane.
 The
 .Ic find-window
 command works only if at least one client is attached.
+.It Xo Ic input\-coverage
+.Op Fl bfr
+.Op Fl a Ar after\-seq
+.Op Fl t Ar target\-pane
+.Xc
+Show which bytes of the input stream of
+.Ar target\-pane
+came from a client terminal.
+The input stream is every byte
+.Nm
+writes to the pane's terminal, whatever its source, counted from the start of
+the pane's input epoch.
+A new epoch begins when the pane starts, is respawned or adopts a terminal, and
+when a barrier expires; moving the pane with
+.Ic swap\-pane ,
+.Ic break\-pane ,
+.Ic join\-pane
+or
+.Ic move\-pane
+keeps its epoch.
+Bytes are trusted if they arrived through an attached client's terminal and
+were forwarded to the pane, or were written by
+.Ic send\-keys
+or
+.Ic paste\-buffer
+in the commands of a key or mouse binding whose
+.Ql event_trusted
+format is 1; all other bytes, including
+.Ic send\-keys
+and
+.Ic paste\-buffer
+anywhere else, are untrusted.
+No contents are kept.
+.Pp
+The first line of output is:
+.Bd -literal -offset indent
+epoch <epoch> cursor <cursor> first <first> next <next>
+.Ed
+.Pp
+Where
+.Ar cursor
+is the number of bytes written in this epoch,
+.Ar first
+the sequence number of the oldest retained record and
+.Ar next
+the sequence number the next record will have.
+It is followed by one line for each record after
+.Ar after\-seq
+(by default all retained records), oldest first:
+.Bd -literal -offset indent
+<seq> <start> <length> <t|u>
+.Ed
+.Pp
+Where
+.Ql t
+is trusted and
+.Ql u
+untrusted.
+Records cover the stream without gaps; sequence numbers start at 1 in each
+epoch and adjacent writes of the same class are merged, so only the newest
+record may still grow.
+At most 1024 records are kept for each pane.
+If the record after
+.Ar after\-seq
+has been dropped, the line
+.Ql gap
+is printed instead of any records.
+.Pp
+.Fl f
+appends a fence to the pane's input, in order with every other write, and
+records it as untrusted.
+The fence is
+.Ql ESC ] 9997 ; fence ; <nonce> ESC \e
+where
+.Ar nonce
+is 32 lowercase hexadecimal digits generated for this call, and the first line
+gains
+.Ql fence <start> <length> <nonce> .
+.Fl b
+sets a barrier: every further write to the pane's input is held, in order,
+until
+.Fl r
+releases it.
+A barrier not released within one second, or holding more than 64 KiB, is
+released by the server, which then starts a new epoch.
+While a barrier is set, a fence is held with the other writes and its start is
+where it lands when the barrier is released.
+With
+.Fl b ,
+.Fl f
+or
+.Fl r ,
+only the first line is printed.
 .Tg joinp
 .It Xo Ic join\-pane
 .Op Fl bdfhv
@@ -7478,6 +7571,7 @@ The following variables are available, where appropriate:
 .It Li "cursor_very_visible" Ta "" Ta "1 if the cursor is in very visible mode"
 .It Li "cursor_x" Ta "" Ta "Cursor X position in pane"
 .It Li "cursor_y" Ta "" Ta "Cursor Y position in pane"
+.It Li "event_trusted" Ta "" Ta "1 if running commands for a key or mouse binding fired by a client terminal, otherwise 0"
 .It Li "history_added" Ta "" Ta "Number of lines scrolled into pane history"
 .It Li "history_bytes" Ta "" Ta "Number of bytes in window history"
 .It Li "history_collected" Ta "" Ta "Number of oldest pane history lines discarded at the history limit"
@@ -7501,6 +7595,7 @@ The following variables are available, where appropriate:
 .It Li "host" Ta "#H" Ta "Hostname of local host"
 .It Li "host_short" Ta "#h" Ta "Hostname of local host (no domain name)"
 .It Li "image_support" Ta "" Ta "1 if server has support for images"
+.It Li "input_provenance_version" Ta "" Ta "Version of input provenance support"
 .It Li "insert_flag" Ta "" Ta "Pane insert flag"
 .It Li "key_string" Ta "" Ta "String representation of the key binding"
 .It Li "key_repeat" Ta "" Ta "1 if key binding is repeatable"
@@ -7572,6 +7667,9 @@ The following variables are available, where appropriate:
 .It Li "pane_id" Ta "#D" Ta "Unique pane ID"
 .It Li "pane_in_mode" Ta "" Ta "Number of modes pane is in"
 .It Li "pane_index" Ta "#P" Ta "Index of pane"
+.It Li "pane_input_count" Ta "" Ta "Number of trusted inputs to pane in its input epoch"
+.It Li "pane_input_epoch" Ta "" Ta "Input epoch of pane"
+.It Li "pane_input_ms" Ta "" Ta "Last trusted input to pane in Unix epoch milliseconds, or 0"
 .It Li "pane_input_off" Ta "" Ta "1 if input to pane is disabled"
 .It Li "pane_key_mode" Ta "" Ta "Extended key reporting mode in this pane"
 .It Li "pane_last" Ta "" Ta "1 if last pane"
