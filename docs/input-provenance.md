@@ -34,6 +34,7 @@ A delivery is one write the server makes to a pane's PTY master on its input pat
 | `pipe-pane -I`, `adopt-pane` replay | no | no |
 | synchronize-panes copies of a key to the other panes (`window_pane_copy_key`); the pane the client actually targeted keeps its own classification | no | no |
 | Focus in/out reports and theme reports (`window.c`) | no | no |
+| A terminal's answer that comes after tmux stopped waiting for it, read as keys (`tty_keys_report_size`) | no | no |
 | Replies to the pane's own terminal queries (`input_reply`) | no | no |
 | Any write not listed here | no | no |
 

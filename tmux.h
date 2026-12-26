@@ -1985,6 +1985,8 @@ struct tty {
 	int		 nested_aligned;
 	uint64_t	 nested_epoch;
 	uint64_t	 nested_offset;
+
+	size_t		 report_left;
 };
 
 /* Terminal command context. */

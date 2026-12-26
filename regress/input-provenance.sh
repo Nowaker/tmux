@@ -233,6 +233,18 @@ try:
         assert count(main) == before_count
     check("focus reports are untrusted and not counted", focus)
 
+    def late_answers() -> None:
+        before_count = count(main)
+        start = coverage(main)[0]["cursor"]
+        # tmux takes the first answer itself, the second is read as keys.
+        os.write(fd, b"\033[>65;20;1c" * 2)
+        wait_for("a late answer reaches the pane",
+                 lambda: coverage(main)[0]["cursor"] > start)
+        settled(main, "main")
+        assert classes_since(main, start) == {"u"}, classes_since(main, start)
+        assert count(main) == before_count
+    check("a terminal's late answers are untrusted and not counted", late_answers)
+
     def mouse() -> None:
         before_count = count(main)
         start = coverage(main)[0]["cursor"]

@@ -684,6 +684,41 @@ tty_keys_reply(struct tty *tty, const char *buf, size_t len,
 	return (tty_keys_extended_key(tty, buf, len, &kp->size, &kp->key));
 }
 
+/*
+ * Size of the terminal report at the start of the buffer, or 0 if there is
+ * none. A reply which arrives after tmux has stopped waiting for it is no
+ * longer recognised above and is read as keys, so this is how its bytes are
+ * told apart from typing. No key starts with a private CSI marker, and a
+ * string only counts with its terminator.
+ */
+static size_t
+tty_keys_report_size(const char *buf, size_t len)
+{
+	size_t	i;
+
+	if (len < 4 || buf[0] != '\033')
+		return (0);
+	if (buf[1] == '[' && (buf[2] == '?' || buf[2] == '>')) {
+		for (i = 3; i < len; i++) {
+			if (buf[i] >= '@' && buf[i] <= '~')
+				return (i + 1);
+			if (buf[i] < ' ' || buf[i] > '?')
+				return (0);
+		}
+	} else if (buf[1] == 'P' || buf[1] == ']') {
+		for (i = 2; i < len; i++) {
+			if (buf[1] == ']' && buf[i] == '\007')
+				return (i + 1);
+			if (buf[i] == '\033') {
+				if (i + 1 < len && buf[i + 1] == '\\')
+					return (i + 2);
+				return (0);
+			}
+		}
+	}
+	return (0);
+}
+
 /* Look up part of the next key. */
 static int
 tty_keys_next1(struct tty *tty, const char *buf, size_t len,
@@ -895,7 +930,7 @@ tty_keys_next(struct tty *tty)
 	const char		*buf;
 	size_t			 len, size;
 	cc_t			 bspace;
-	int			 delay, expired = 0, n;
+	int			 delay, expired = 0, n, report;
 	key_code		 key, onlykey;
 	struct tty_key_parse	 kp;
 	struct key_event	*event;
@@ -915,6 +950,7 @@ tty_keys_next(struct tty *tty)
 			evtimer_del(&tty->key_timer);
 		tty->flags &= ~TTY_TIMER;
 		tty_keys_drain(tty, len);
+		tty->report_left = 0;
 		return (1);
 	}
 
@@ -1065,11 +1101,21 @@ complete_key:
 
 	/* Apply terminal replies and mouse state. */
 	tty_keys_apply(tty, buf, &kp);
-	if (kp.key != KEYC_UNKNOWN)
+
+	/* Bytes of a report are not input even if they are read as keys. */
+	if (tty->report_left == 0)
+		tty->report_left = tty_keys_report_size(buf, len);
+	report = (tty->report_left != 0);
+	if (kp.size < tty->report_left)
+		tty->report_left -= kp.size;
+	else
+		tty->report_left = 0;
+	if (!report && kp.key != KEYC_UNKNOWN)
 		provenance = tty_keys_provenance(tty, kp.key, kp.size);
 
 	/* Record input from the terminal before dispatch can consume it. */
-	if (!(c->flags & (CLIENT_CONTROL|CLIENT_UNATTACHEDFLAGS)) &&
+	if (!report &&
+	    !(c->flags & (CLIENT_CONTROL|CLIENT_UNATTACHEDFLAGS)) &&
 	    kp.key != KEYC_UNKNOWN &&
 	    kp.key != KEYC_FOCUS_IN &&
 	    kp.key != KEYC_FOCUS_OUT &&

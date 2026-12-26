@@ -325,6 +325,7 @@ tty_open(struct tty *tty, char **cause)
 	event_set(&tty->event_in, c->fd, EV_PERSIST|EV_READ,
 	    tty_read_callback, tty);
 	tty->in = evbuffer_new();
+	tty->report_left = 0;
 	if (tty->in == NULL)
 		fatal("out of memory");
 

@@ -127,7 +127,16 @@ try:
     wait_for("mouse motion", lambda: client(b, "#{pane_id}") == right)
     assert timestamps(a, b) == ("0", "0"), ("terminal reports", timestamps(a, b))
 
-    typed = genuine(fd_a, a, b"a", "key", 0)
+    # Answers tmux no longer waits for are read as keys but are not input.
+    os.write(fd_b, b"\033P>|InputClockTest\033\\" + b"\033[>65;20;1c" * 2 +
+             b"\033[?65;4;1c" * 2 + b"\033[?2026;2$y" * 2 + b"\033[?0u" +
+             b"\033]10;rgb:ffff/ffff/ffff\007" * 2)
+    os.write(fd_b, b"\033[?997;2n")
+    wait_for("theme report after late answers", lambda:
+             client(b, "#{client_theme}") == "light")
+    assert timestamps(a, b) == ("0", "0"), ("late answers", timestamps(a, b))
+
+    typed = genuine(fd_a, a, b"\033[>65;20;1c" * 2 + b"a", "key", 0)
     assert timestamps(a, b) == (str(typed), "0"), "keyboard input affected both clients"
     os.write(fd_a, b"\033[O")
     wait_seen("focus-out")
