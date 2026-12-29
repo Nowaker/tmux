@@ -234,6 +234,9 @@ enum key_code_mouse_location {
 /* Multiple click timeout. */
 #define KEYC_CLICK_TIMEOUT 300
 
+/* Columns between two presses that still make a multiple click. */
+#define KEYC_CLICK_DISTANCE 2
+
 /* Bit shift for mouse events. */
 #define KEYC_MOUSE_LOCATION_SHIFT  0
 #define KEYC_MOUSE_BUTTON_SHIFT 8

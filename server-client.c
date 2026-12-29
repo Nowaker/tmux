@@ -1193,7 +1193,10 @@ have_event:
 		if (type != KEYC_TYPE_MOUSEDOWN &&
 		    (m->b != c->click_button ||
 		    loc != (enum key_code_mouse_location)c->click_loc ||
-		    m->wp != c->click_wp)) {
+		    m->wp != c->click_wp ||
+		    m->y != c->click_event.y ||
+		    m->x > c->click_event.x + KEYC_CLICK_DISTANCE ||
+		    m->x + KEYC_CLICK_DISTANCE < c->click_event.x)) {
 			type = KEYC_TYPE_MOUSEDOWN;
 			log_debug("click sequence reset at %u,%u", x, y);
 			c->flags &= ~CLIENT_TRIPLECLICK;
@@ -1267,6 +1270,13 @@ have_event:
 		 */
 		starting = (c->tty.mouse_drag_flag == 0);
 		if (starting) {
+			/*
+			 * The press was the start of this drag, not a click
+			 * that another may follow or that the timer reports.
+			 */
+			evtimer_del(&c->click_timer);
+			c->flags &= ~(CLIENT_DOUBLECLICK|CLIENT_TRIPLECLICK);
+
 			if (c->tty.mouse_drag_status) {
 				c->tty.mouse_drag_x = x;
 				c->tty.mouse_drag_y = y;
