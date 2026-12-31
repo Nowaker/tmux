@@ -4619,6 +4619,46 @@ format_quote_style(const char *s)
 	return (out);
 }
 
+#ifdef __APPLE__
+/*
+ * Make a prettier time of the last 24 hours without localtime_r() and
+ * strftime() where possible.
+ *
+ * On macOS both read the time zone file again on every call once the process
+ * has forked, as the server has, because the notification that would tell them
+ * that nothing changed does not survive fork(). show-messages needs a time for
+ * each of up to message-limit lines, many with the same one, so remember the
+ * last. It is only good for the second it was worked out in, so a change of
+ * time zone is still seen.
+ */
+static char *
+format_recent_time(time_t t, int seconds)
+{
+	static time_t	 when = -1, last;
+	static int	 hour, min, sec;
+	struct tm	 tm;
+	time_t		 now;
+	char		*s;
+
+	now = time(NULL);
+	if (now != when || t != last) {
+		if (localtime_r(&t, &tm) == NULL)
+			return (xstrdup(""));
+		hour = tm.tm_hour;
+		min = tm.tm_min;
+		sec = tm.tm_sec;
+		last = t;
+		when = now;
+	}
+
+	if (seconds)
+		xasprintf(&s, "%02d:%02d:%02d", hour, min, sec);
+	else
+		xasprintf(&s, "%02d:%02d", hour, min);
+	return (s);
+}
+#endif
+
 /* Make a prettier time. */
 char *
 format_pretty_time(time_t t, int seconds)
@@ -4631,6 +4671,11 @@ format_pretty_time(time_t t, int seconds)
 	if (now < t)
 		now = t;
 	age = now - t;
+
+#ifdef __APPLE__
+	if (age < 24 * 3600)
+		return (format_recent_time(t, seconds));
+#endif
 
 	if (localtime_r(&now, &now_tm) == NULL || localtime_r(&t, &tm) == NULL)
 		return (xstrdup(""));
